@@ -13,7 +13,7 @@
 import { runScene, shaderClock } from "@backdrop/kit/run.js";
 import { uploadOnce } from "@backdrop/kit/texture.js";
 import {
-  abs, attribute, cos, dot, exp, float, floor, fract, hash, instanceIndex, length, max, min, mix, normalLocal, positionLocal, positionWorld,
+  abs, attribute, cos, dot, exp, float, floor, fract, hash, instanceIndex, length, max, min, mix, normalLocal, normalize, positionLocal, positionWorld,
   select, sin, smoothstep, sRGBTransferOETF, step, texture, uint, uniform, uniformArray, uv, varying, vec2, vec3, vec4,
 } from "three/tsl";
 import world from "./world.json";
@@ -823,26 +823,39 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const [A, C, E] = world.canal, R = 20;
     const S1 = C[0] - R - A[0], SA = Math.PI / 2 * R, S2 = C[1] - R - E[1], LEN = S1 + SA + S2;
     const N = 10, bp = [], bc = [];
+    const LANE = 3.4, HALF = 0.97;      // each keeps this far to its right of the middle of the canal; half a boat's beam
     const loops = Math.max(1, Math.round(LOOP * 2.3 / LEN));
     for (let i = 0; i < N; i++) {
       const back = i % 2;
-      // where along the way, how far off the middle of the canal (each keeps to its right), which way, and a number of its own
-      bp.push((Math.floor(i / 2) + 0.2 + 0.6 * rnd()) / (N / 2), back ? 3.4 : -3.4, back ? -1 : 1, rnd());
+      // where along the way, how far off the middle of the canal, which way, and a number of its own
+      bp.push((Math.floor(i / 2) + 0.2 + 0.6 * rnd()) / (N / 2), back ? LANE : -LANE, back ? -1 : 1, rnd());
       bc.push(...[[0.5, 0.2, 0.08], [0.12, 0.35, 0.42], [0.5, 0.1, 0.1], [0.45, 0.36, 0.12], [0.3, 0.16, 0.4]][i % 5]);
     }
     const p = attribute("bp", "vec4");
     const t = fract(p.x.add(uTW.mul(loops / LOOP)));
     const s = mix(float(1).sub(t), t, p.z.mul(0.5).add(0.5)).mul(LEN);
+    // A barge lies loading under the crane, across the east half of the Grand Canal, right where the boats bound up
+    // the canal would go. So past it both lines of boats bear away to the west: the up-bound to clear the barge by
+    // ROOM, the down-bound as far again beyond them, and back to their own side after, over EASE metres from either
+    // end of the barge. That leaves every boat straight on its own side again a length short of the avenue's
+    // bridge, whose piers stand in the middle of the canal with a boat's way either side.
+    const [bargeW, bargeS, , bargeN] = world.barge, ROOM = 1.6, EASE = 15;
+    const upAt = bargeW - ROOM - HALF - C[0], downAt = upAt - 2 * HALF - 2.3;      // off the middle of the canal, beside the barge
+    const lean = select(p.y.greaterThan(0), float(upAt - LANE), float(downAt + LANE));
+    const veer = (y) => smoothstep(-(bargeN + EASE), -bargeN, y.negate()).mul(float(1).sub(smoothstep(-bargeS, -(bargeS - EASE), y.negate())));
+    const south = (along) => float(C[1] - R + S1 + SA).sub(along);      // how far down the Grand Canal, as a y
     // the way down the canals: the place `along` metres from the start and `off` metres to the side of the middle
     const way = (along, off) => {
       const phi = along.sub(S1).div(R).clamp(0, Math.PI / 2);
       return select(along.lessThan(S1), vec2(along.add(A[0]), off.add(C[1])),
-        select(along.lessThan(S1 + SA), vec2(sin(phi), cos(phi)).mul(off.add(R)).add(vec2(C[0] - R, C[1] - R)), vec2(off.add(C[0]), float(C[1] - R + S1 + SA).sub(along))));
+        select(along.lessThan(S1 + SA), vec2(sin(phi), cos(phi)).mul(off.add(R)).add(vec2(C[0] - R, C[1] - R)), vec2(off.add(C[0]).add(lean.mul(veer(south(along)))), south(along))));
     };
     const xy = way(s, p.y);
-    // the bow comes round a little before the boat does and straightens a little after, as a boat's does
+    // the bow comes round a little before the boat does and straightens a little after, as a boat's does: round the
+    // bend, and bearing away past the barge (there it points down the way two metres on)
     const bow = smoothstep(S1 - 7, S1 + SA + 7, s).mul(Math.PI / 2);
-    const ahead = vec2(cos(bow), sin(bow).negate()).mul(p.z);
+    const on = south(s).sub(p.z.mul(2)), bearing = veer(on.add(1)).sub(veer(on.sub(1))).div(2).mul(lean);
+    const ahead = normalize(vec2(cos(bow).sub(bearing), sin(bow).negate())).mul(p.z);
     const where = vec3(xy, sin(uTW.mul(turns(400)).add(p.w.mul(TAU))).mul(0.05).add(world.water_z - 0.15));
     // and the water rocks it a little, side to side and end to end
     const roll = sin(uTW.mul(turns(300)).add(p.w.mul(TAU))).mul(0.06), pitch = sin(uTW.mul(turns(230)).add(p.w.mul(29))).mul(0.025);

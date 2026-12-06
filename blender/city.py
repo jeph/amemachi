@@ -25,6 +25,9 @@ LANE = (-49.0, -41.0)           # the market lane's x range, through the old tow
 SHRINE = (-135.0, -8.0, -70.0, 44.0)
 SQUARE = (31.0, -81.0, 75.0, -34.0)       # the festival square
 PLAZA = (130.0, -81.0, 156.0, -53.0)      # the exchange's forecourt
+# Taken down by hand: the two lamps the dice hung either end of the row of four shops at x 31 to 43, y -30, which sat
+# unevenly about its pair of awnings from where the eye is. Where each would hang, x and y.
+NO_LAMP = ((33.4, -31.0), (42.4, -31.0))
 WATER = [(-320.0, YL - HC, XG + HC, YL + HC), (XG - HC, -320.0, XG + HC, YL + HC)]
 # what must stay in sight: nothing on the camera side of these may stand in the way
 OPEN = [(-320.0, YL - HC - QW, XG + HC + QW, YL + HC + QW), (XG - HC - QW, -320.0, XG + HC + QW, YL + HC + QW),
@@ -749,7 +752,8 @@ def build():
                             if rng.random() < 0.7:
                                 fbox(P_, uc, zf + 2.85, 0.75, bw * 0.94, 1.5, 0.2, col=c4(rng.choice(BRIGHT)), emit=OFF)
                             if rng.random() < 0.25:
-                                lantern(S_, pt(uc + bw * 0.3, zf + 2.8, 1.0), 0.3)
+                                at = pt(uc + bw * 0.3, zf + 2.8, 1.0)
+                                lantern(VOID if any(abs(at[0] - x) < 0.5 and abs(at[1] - y) < 0.5 for x, y in NO_LAMP) else S_, at, 0.3)
                         elif k < K["shop"] + K["vend"]:    # a vending machine or two against the wall
                             for q in range(rng.randint(1, 2)):
                                 vc = rng.choice([(0.7, 0.72, 0.75), (0.6, 0.04, 0.05), (0.05, 0.2, 0.55), (0.05, 0.4, 0.25)])
@@ -1698,7 +1702,9 @@ def build():
         still(car, x, yk, yaw_, col_)      # on the road: the live scene has its own
     crowd(ax0, AV[1] - 3.2, 240, AV[1] - 0.4, 70, "suit")
     crowd(ax0, AV[0] + 0.4, 240, AV[0] + 3.2, 40, "suit")
-    # the avenue's bridge over the Grand Canal: a flat deck hung from two masts
+    # the avenue's bridge over the Grand Canal: a flat deck hung from two masts. A mast carries the deck, so it does
+    # not stand on it: it goes on down beside the deck's edge into the water, as a pier on a footing at the waterline.
+    # (Both stand in the middle of the canal, and the lantern boats pass a clear metre to either side: main.js.)
     PR.box((XG, (AV[0] + AV[1]) / 2, -0.7), (CW + 2 * QW + 2, 15, 0.7), col=(0.2, 0.21, 0.25, 1), emit=OFF)
     SL.box((XG, (AV[0] + AV[1]) / 2, 0.0), (CW + 2 * QW + 2, 13, 0.05), col=(0.03, 0.032, 0.04, 1), emit=OFF)
     x = ax0 + 3 - 5.5      # the centre line comes over the bridge with the avenue, and stops where the old town starts
@@ -1710,6 +1716,8 @@ def build():
         ST.box((XG, yk - 0.2, 0.85), (CW + 2 * QW, 0.1, 0.12), col=OFF, emit=sc(NEON["cyan"], 20))
         top = Vector((XG, yk, 24))
         PR.box((XG, yk, 0), (1.4, 1.4, 24), taper=(0.5, 0.5), col=(0.6, 0.62, 0.66, 1), emit=OFF)
+        PR.box((XG, yk, WATER_Z - 1.0), (1.6, 1.6, 1.0 - WATER_Z), col=(0.6, 0.62, 0.66, 1), emit=OFF)
+        PR.box((XG, yk, WATER_Z - 0.4), (2.4, 2.4, 1.0), col=(0.2, 0.21, 0.25, 1), emit=OFF)
         beacons.append((XG, yk, 24.4))
         for q in range(1, 6):      # stays in a fan: the one made fast highest on the mast lands farthest along the deck, so none crosses another
             for s_ in (-1, 1):
@@ -1836,6 +1844,7 @@ def build():
     # the barge under it, half loaded
     bgx = XG + 4.5
     PR.box((bgx, crane_y - 2, WATER_Z - 0.4), (7.5, 30, 2.0), taper=(1.06, 1.03), col=(0.12, 0.13, 0.16, 1), emit=OFF)
+    barge_at = [bgx - 3.75 * 1.06, crane_y - 2 - 15 * 1.03, bgx + 3.75 * 1.06, crane_y - 2 + 15 * 1.03]      # the water it takes up: the lantern boats go round (main.js)
     PR.box((bgx, crane_y - 14.5, WATER_Z + 1.6), (5.5, 4.0, 3.2), col=(0.6, 0.6, 0.62, 1), emit=OFF)
     ST.obox((bgx - 2.77, crane_y - 14.5, WATER_Z + 3.7), NX, 2.6, 1.0, 0.04, col=OFF, emit=sc((1, 0.8, 0.5), 6))
     for q, (ox, oy, nn) in enumerate(((-1.4, -8, 2), (1.4, -8, 1), (-1.4, 6, 2), (1.4, 6, 2), (-1.4, 12.6, 1))):
@@ -2134,6 +2143,7 @@ def build():
     json.dump(dict(width=PANO_W, height=PANO_H, ppm=PPM, right=list(RIGHT), up=list(UP), dir=list(VDIR), cam_d=CAM_D,
                    water_z=WATER_Z, canal=[[-250.0, YL], [XG, YL], [XG, -230.0]], canal_w=CW,
                    landing=[XG + HC, YL + HC, LANDING[2]],      # the boat landing: its corner, and how far along the walls its foot reaches
+                   barge=[round(v, 2) for v in barge_at],
                    lanes=lanes, walks=walks, idle=idle, moored=moored, dance=dict(c=[ycx, ycy], rings=[list(r) for r in rings]), koi=koi, strings=strings, garden=garden,
                    screens=screens, beacons=[list(p) for p in beacons], vents=[list(p) for p in vents], aircons=[list(p) for p in aircons], low=low, loads=loads),
               open(os.path.join(ROOT, "build", "scene.json"), "w"))
