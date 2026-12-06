@@ -52,41 +52,65 @@ const SOFTEST = 2.5;                       // and how far past those it may be e
 const RATE = 30;                           // frames a second: what the town was made to play at
 
 // --- where the window looks ---------------------------------------------------------------------
-// `zoom` is 1 when the town just fills the window; (cx, cy) is the point of the town at the window's
-// middle, each 0 to 1. It opens on the middle of the town.
-let zoom = 1, cx = 0.5, cy = 0.5;
+// The window is as much of the page as shows: the visual viewport. An app's own browser moves its bars onto
+// the page and off it while a finger is down, and the window changes with them: often with no resize of the
+// page, and not always from the page's corner. So the town does not hang on the window. It is `high` CSS
+// pixels high with its corner at (west, north) of the page, and a window that has only changed its height leaves it
+// where it is. A window of another width is another window (the phone turned, the browser's own window dragged):
+// that one keeps its view of the town, as large in proportion.
+// Until it has been dragged or zoomed (`own`) it is the opening view: filling the window, on the town's middle.
+const view = visualViewport, still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let high = 0, west = 0, north = 0, own = false;
+let covers = true;      // the town covers the window, and goes on covering it if the window grows
 let rows = 0, most = Math.min(screen.width, screen.height) < 600 ? 1440 : 2160;      // a phone starts a size down
-const fills = () => Math.max(innerHeight, innerWidth / SHAPE);                        // the town's height, in CSS pixels, at zoom 1
-const whole = () => Math.min(innerHeight, innerWidth / SHAPE) / fills();              // the zoom that shows all of it
-const closest = () => Math.max(1.5, SOFTEST * ROWS.at(-1) / devicePixelRatio / fills());
-const size = () => { const h = fills() * zoom; return [h * SHAPE, h]; };
+const fills = () => Math.max(view.height, view.width / SHAPE);      // the town's height where it just covers the window
+const whole = () => Math.min(view.height, view.width / SHAPE);      // and where all of it shows, which is as far out as zooming goes
+const closest = () => Math.max(1.5 * fills(), SOFTEST * ROWS.at(-1) / devicePixelRatio);
 const within = (v, low, high) => Math.min(high, Math.max(low, v));
-// The window stays on the town; where the town is the smaller, it sits in the middle.
-const held = (c, seen) => seen >= 1 ? 0.5 : within(c, seen / 2, 1 - seen / 2);
+const middle = () => [view.offsetLeft + view.width / 2, view.offsetTop + view.height / 2];
+// The height the town is to have in the window as it now is.
+const aim = () => !own ? fills() : Math.max(covers ? fills() : 0, within(high, whole(), closest()));
 
 const halves = ["left", "right"].map((side) => ({ side, frame: null, live: false, idle: false, since: 0 }));
-let due = 0;
+let due = 0, was;      // `was`: the window as the town was last laid out in it
+function lay() {
+  const { offsetLeft: x, offsetTop: y, width, height } = view;
+  if (own && Math.abs(width - was.width) > 1) {
+    const by = fills() / was.fills;
+    west = x + width / 2 - (was.x + was.width / 2 - west) * by, north = y + height / 2 - (was.y + was.height / 2 - north) * by, high *= by;
+  }
+  was = { x, y, width, height, fills: fills() };
+  const to = aim();
+  if (!own) high = to, west = x + (width - to * SHAPE) / 2, north = y + (height - to) / 2;
+  else if (to !== high) {
+    // The window has changed and the town no longer suits it (it grew past the town's edge, say). The town comes
+    // to the size that does over a few frames, about the fingers on it, or the window's middle.
+    const next = still || Math.abs(to - high) < 0.5 ? to : high + (to - high) / 4;
+    const [ax, ay] = fingers.size ? [0, 1].map((i) => [...fingers.values()].reduce((sum, at) => sum + at[i], 0) / fingers.size) : middle();
+    west = ax - (ax - west) * next / high, north = ay - (ay - north) * next / high, high = next;
+    if (high !== to) place();
+  }
+  // The window stays on the town; where the town is the smaller, it sits in the middle.
+  const wide = high * SHAPE;
+  west = wide <= width ? x + (width - wide) / 2 : within(west, x + width - wide, x);
+  north = high <= height ? y + (height - high) / 2 : within(north, y + height - high, y);
+  town.style.transform = `translate3d(${west}px, ${north}px, 0) scale(${high / town.offsetHeight})`;
+  // A half that is out of the window draws nothing (once it has shown that it can).
+  halves.forEach((half, i) => {
+    const idle = half.live && (west + (i + 1) * wide / 2 <= x || west + i * wide / 2 >= x + width);
+    if (half.idle && !idle) half.since = performance.now();
+    half.idle = idle;
+  });
+}
 function place() {
   cancelAnimationFrame(due);
-  due = requestAnimationFrame(() => {
-    zoom = within(zoom, whole(), closest());
-    const [w, h] = size();
-    cx = held(cx, innerWidth / w), cy = held(cy, innerHeight / h);
-    const left = innerWidth / 2 - cx * w, top = innerHeight / 2 - cy * h;
-    town.style.transform = `translate3d(${left}px, ${top}px, 0) scale(${h / town.offsetHeight})`;
-    // A half that is out of the window draws nothing (once it has shown that it can).
-    halves.forEach((half, i) => {
-      const idle = half.live && (left + (i + 1) * w / 2 <= 0 || left + i * w / 2 >= innerWidth);
-      if (half.idle && !idle) half.since = performance.now();
-      half.idle = idle;
-    });
-  });
+  due = requestAnimationFrame(lay);
 }
 // Each half is drawn with as many rows of pixels as it has on the screen, to the next size up, and laid out at that
 // size: the window's zoom is then only a scaling of it, which costs nothing while a zoom is going on. The frames
 // are a whole number of CSS pixels and exactly 16:9, or the scene would crop a sliver off its half.
 function fit() {
-  const want = fills() * zoom * devicePixelRatio * 0.9;
+  const want = aim() * devicePixelRatio * 0.9;
   const next = Math.min(most, ROWS.find((r) => r >= want) ?? ROWS.at(-1));
   if (next !== rows) {
     rows = next;
@@ -101,22 +125,25 @@ function fit() {
 let settling = 0;
 const settle = () => { clearTimeout(settling); settling = setTimeout(fit, 200); };
 
-const slide = (dx, dy) => { const [w, h] = size(); cx -= dx / w, cy -= dy / h; place(); };
+const slide = (dx, dy) => { west += dx, north += dy, own = true; place(); };
 // Zooming keeps the point of the town under (x, y) where it is.
 function zoomAt(x, y, by) {
-  let [w, h] = size();
-  const px = cx + (x - innerWidth / 2) / w, py = cy + (y - innerHeight / 2) / h;
-  zoom = within(zoom * by, whole(), closest());
-  [w, h] = size();
-  cx = px - (x - innerWidth / 2) / w, cy = py - (y - innerHeight / 2) / h;
+  const to = within(high * by, whole(), closest());
+  west = x - (x - west) * to / high, north = y - (y - north) * to / high;
+  high = to, own = true, covers = to > fills() - 0.5;
   place(), settle();
 }
 
 // --- the mouse, fingers and keys -------------------------------------------------------------------
 // One pointer drags the town; two pinch it, about the point between them.
 const fingers = new Map();
+// touch-action keeps a drag from scrolling the page, but not where an app's browser has made room under its bars for
+// the page to scroll into: there the drag was taken off the page and scrolled it. Refusing the touch's default
+// keeps it, and keeps the gestures the app has put on its web view (the ones that move its bars) out of it.
+stage.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
 stage.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "mouse" && e.button !== 0) return;
+  if (e.isPrimary) fingers.clear();      // a first finger: any other still kept is one whose lifting was never told (WebKit bug 322561)
   stage.setPointerCapture(e.pointerId);
   fingers.set(e.pointerId, [e.clientX, e.clientY]);
   stage.classList.add("held");
@@ -141,21 +168,23 @@ for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) stage.a
 // The wheel zooms, about the pointer. A trackpad's pinch comes as a wheel with Control held, in finer steps.
 stage.addEventListener("wheel", (e) => {
   e.preventDefault();
-  const lines = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
+  const lines = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? view.height : 1;
   zoomAt(e.clientX, e.clientY, Math.exp(-within(e.deltaY * lines, -200, 200) * (e.ctrlKey ? 0.01 : 0.0018)));
 }, { passive: false });
 for (const type of ["gesturestart", "gesturechange"]) addEventListener(type, (e) => e.preventDefault());      // Safari's own pinch, which would zoom the page
 stage.addEventListener("keydown", (e) => {
   const step = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
-  if (step) slide(step[0] * innerWidth / 8, step[1] * innerHeight / 8);
-  else if (e.key === "+" || e.key === "=") zoomAt(innerWidth / 2, innerHeight / 2, 1.25);
-  else if (e.key === "-" || e.key === "_") zoomAt(innerWidth / 2, innerHeight / 2, 0.8);
-  else if (e.key === "0") zoom = 1, cx = cy = 0.5, fit();
+  if (step) slide(step[0] * view.width / 8, step[1] * view.height / 8);
+  else if (e.key === "+" || e.key === "=") zoomAt(...middle(), 1.25);
+  else if (e.key === "-" || e.key === "_") zoomAt(...middle(), 0.8);
+  else if (e.key === "0") own = false, covers = true, fit();
   else return;
   e.preventDefault();
 });
-addEventListener("resize", () => { place(), settle(); });
-fit();
+// The window changes with the page's resize, or with only its own: an app's bars moving, or the page sliding under them.
+const changed = () => { place(), settle(); };
+addEventListener("resize", changed), view.addEventListener("resize", changed), view.addEventListener("scroll", place);
+fit(), lay();
 stage.focus({ preventScroll: true });
 
 // --- the live town -----------------------------------------------------------------------------------
@@ -177,7 +206,6 @@ function pace(half) {
   w.requestAnimationFrame = (fn) => { waiting.push(fn); if (!asked) asked = true, ask(turn); return 0; };
 }
 function start() {
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   for (const half of halves) {
     const f = half.frame = document.createElement("iframe");
     f.title = `The ${half.side} half of the town`, f.tabIndex = -1;
