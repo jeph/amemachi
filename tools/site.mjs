@@ -1,8 +1,8 @@
 // Lays the town out as a web page, in site/: what a web server needs and nothing else.
 //   node tools/site.mjs        (after node backdrop-scene/build.mjs scene; then serve site/)
 //
-//   site/index.html, poster.avif      the page (web/): the whole town, to drag about and zoom into
-//   site/left/, site/right/           one half each: the kit's preview page and the scene's package
+//   site/index.html, poster.avif, favicon.svg   the page (web/): the whole town, to drag about and zoom into
+//   site/left/, site/right/                     one half each: the kit's preview page and the scene's package
 //
 // The page runs each half in a frame of its own, and the kit's preview loads every picture its manifest
 // lists before the scene starts. So each half gets a package that lists only its own pictures: half the
@@ -18,7 +18,7 @@ const scene = (await transform(await readFile(new URL("scene/package/scene.js", 
 
 await rm(site, { recursive: true, force: true });
 await mkdir(site);
-for (const file of ["index.html", "poster.avif"]) await cp(new URL(`web/${file}`, root), new URL(file, site));
+for (const file of ["index.html", "poster.avif", "favicon.svg"]) await cp(new URL(`web/${file}`, root), new URL(file, site));
 let bytes = 0;
 for (const [side, letter] of [["left", "l"], ["right", "r"]]) {
   const dir = new URL(`${side}/`, site), pack = new URL("package/", dir);
