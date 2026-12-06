@@ -23,8 +23,16 @@
   ],
   "settings": [
     { "name": "appearance", "type": "choice", "title": "Appearance", "options": ["Automatic", "Light", "Dark"], "default": "Automatic" },
-    { "name": "screen", "type": "choice", "title": "Half of the Town", "options": ["Automatic", "Left", "Right"], "default": "Automatic",
-      "help": "The town spans two displays. Automatic gives the display on the left the left half; one display alone shows the left." },
-    { "name": "traffic", "type": "number", "title": "Traffic", "minimum": 0, "maximum": 1, "default": 0.6, "ends": ["Quiet", "Busy"] }
-  ]
+    { "name": "traffic", "type": "number", "title": "Traffic", "minimum": 0, "maximum": 1, "default": 0.6, "ends": ["Quiet", "Busy"] },
+    { "name": "screen", "type": "choice", "title": "View", "options": ["Automatic", "Custom", "Left", "Right"], "default": "Automatic", "group": "Framing",
+      "help": "Automatic shares the town between two or more displays, and frames it on one display alone with the controls below. Custom always frames it with them. Left and Right show that half." },
+    { "name": "zoom", "type": "number", "title": "Zoom", "minimum": 1, "maximum": 2, "step": 0.05, "default": 1, "ends": ["Fit", "Close"], "group": "Framing",
+      "visibleWhen": { "any": [{ "setting": "screen", "equals": "Automatic" }, { "setting": "screen", "equals": "Custom" }] } },
+    { "name": "panX", "type": "number", "title": "Horizontal Position", "minimum": 0, "maximum": 1, "step": 0.01, "default": 0.5, "ends": ["Left", "Right"], "group": "Framing",
+      "visibleWhen": { "any": [{ "setting": "screen", "equals": "Automatic" }, { "setting": "screen", "equals": "Custom" }] } },
+    { "name": "panY", "type": "number", "title": "Vertical Position", "minimum": 0, "maximum": 1, "step": 0.01, "default": 0.5, "ends": ["Bottom", "Top"], "group": "Framing",
+      "help": "Zoom in to have room to move up and down.",
+      "visibleWhen": { "all": [{ "any": [{ "setting": "screen", "equals": "Automatic" }, { "setting": "screen", "equals": "Custom" }] }, { "setting": "zoom", "atLeast": 1.01 }] } }
+  ],
+  "settingGroups": [{ "name": "Framing", "symbol": "crop" }]
 }

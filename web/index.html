@@ -182,7 +182,7 @@ function start() {
     const f = half.frame = document.createElement("iframe");
     f.title = `The ${half.side} half of the town`, f.tabIndex = -1;
     f.addEventListener("load", () => pace(half));
-    f.src = `${half.side}/preview.html?${new URLSearchParams({ ui: "0", appearance: "dark", "set.screen": half.side === "left" ? "Left" : "Right", ...(still && { reducedMotion: "1" }) })}`;
+    f.src = `${half.side}/preview.html?${new URLSearchParams({ ui: "0", "set.screen": half.side === "left" ? "Left" : "Right", ...(still && { reducedMotion: "1" }) })}`;
     town.append(f);
   }
   rows = 0, fit();

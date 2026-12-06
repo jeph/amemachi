@@ -1,7 +1,9 @@
-// A cute isometric cyberpunk canal town in the rain, for two displays side by side.
+// A cute isometric cyberpunk canal town in the rain, always at night: for two displays side by side, or for one.
 //
 // The town itself is a Cycles bake (blender/city.py, tools/post.py): one 32:9 picture cut into a
-// left and a right half. Each display plays one half and brings it to life with the bake's own
+// left and a right half. A display shows a window on it (framing.js): of two side by side each has a half, and one
+// alone has whatever part of the town its user frames. Only what is in the window is loaded, worked out and drawn.
+// Each display brings its window to life with the bake's own
 // camera: the canals ripple and carry the neon with them, and mirror the boats and whoever waits
 // on the landing; the neon buzzes, rain falls into the
 // streets and splashes where it lands, a little mist drifts low, people walk the quays under
@@ -17,6 +19,7 @@ import {
   select, sin, smoothstep, sRGBTransferOETF, step, texture, uint, uniform, uniformArray, uv, varying, vec2, vec3, vec4,
 } from "three/tsl";
 import world from "./world.json";
+import { seat, windowOn } from "./framing.js";
 
 const PPM = world.ppm, WM = world.width / PPM, HM = world.height / PPM, W2 = WM / 2;
 const RIGHT = world.right, UP = world.up, DIR = world.dir, CAM_D = world.cam_d;
@@ -24,7 +27,7 @@ const SIN_E = -DIR[2], COS_E = Math.hypot(DIR[0], DIR[1]);      // the camera lo
 const LOOP = 1024;                       // seconds; everything on the shared clock repeats in this
 const LONG = 4 * LOOP;                   // or, the walkers on their long ways, in this: where the shared clock wraps
 const TAU = Math.PI * 2;
-const uGain = uniform(1);                // light mode and the Lock Screen, over everything drawn
+const uGain = uniform(1);                // the Lock Screen's dimming, over everything drawn
 const MOON = [-0.62, -0.22, 0.75].map((v) => v / Math.hypot(0.62, 0.22, 0.75));   // toward the bake's moon
 
 const vR = vec3(...RIGHT), vU = vec3(...UP), vD = vec3(...DIR);
@@ -35,6 +38,17 @@ const viewOfJS = (p) => [
   p[0] * UP[0] + p[1] * UP[1] + p[2] * UP[2],
   -(p[0] * DIR[0] + p[1] * DIR[1] + p[2] * DIR[2]),
 ];
+// Where on the screen (the camera's x and y) things in the world may show: the box [left, bottom, right, top] round
+// these points, `pad` metres more each way. And round a block of the world, from one corner to the other.
+const reach = (points, pad = 0) => {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of points) {
+    const [x, y] = viewOfJS(p);
+    x0 = Math.min(x0, x), y0 = Math.min(y0, y), x1 = Math.max(x1, x), y1 = Math.max(y1, y);
+  }
+  return [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
+};
+const reachBlock = (xa, ya, xb, yb, za, zb, pad = 0) => reach([xa, xb].flatMap((x) => [ya, yb].flatMap((y) => [[x, y, za], [x, y, zb]])), pad);
 const rnd = (() => { let s = 0x2f6e2b1; return () => ((s = Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) ^ (s << 7)) >>> 0) / 4294967296; })();   // the same town on every display
 const pick = (list) => list[Math.floor(rnd() * list.length)];
 const turns = (n) => TAU * n / LOOP;     // an angular rate that comes round whole in a LOOP, so the shared clock wraps unseen
@@ -46,11 +60,26 @@ runScene(async ({ THREE, renderer, inputs }) => {
   const camera = new THREE.OrthographicCamera(-W2, 0, HM / 2, -HM / 2, 1, 4000);
   camera.position.z = CAM_D;
 
+  // --- where the display looks ----------------------------------------------------------------------
+  // `view` is the window on the town that the display shows, in the camera's metres: its left and bottom edges, its
+  // width and height. `goal` is the window it is to show (framing.js), which `view` eases to when its user moves it.
+  const EDGE = 1e-3;                     // metres: a window that only touches a half of the town has none of it
+  let width = innerWidth || 16, height = innerHeight || 9;
+  const framed = () => windowOn({ WM, HM }, width / height, {
+    screen: inputs.setting("screen"), zoom: inputs.setting("zoom"), panX: inputs.setting("panX"), panY: inputs.setting("panY"),
+  }, seat(backdrop.display));
+  const goal = framed(), view = { ...goal };
+  // all that is in sight on the way from `view` to `goal`, as a box [left, bottom, right, top]; and the halves of the town in such a box
+  const sight = () => [
+    Math.min(view.l, goal.l) + EDGE, Math.min(view.b, goal.b),
+    Math.max(view.l + view.w, goal.l + goal.w) - EDGE, Math.max(view.b + view.h, goal.b + goal.h),
+  ];
+  const halvesIn = ([left, , right]) => (left < 0 ? "l" : "") + (right > 0 ? "r" : "");
+
   // --- the bake -----------------------------------------------------------------------------
   const decode = (name) => backdrop.decodeImage(new URL(`./assets/${name}`, import.meta.url));
-  const make = (name, { srgb = false, smooth = true, mips = false, tile = false } = {}) => {
-    const img = decode(name);
-    const t = new THREE.DataTexture(img.data, img.width, img.height);
+  const make = ({ data, width, height }, { srgb = false, smooth = true, mips = false, tile = false } = {}) => {
+    const t = new THREE.DataTexture(data, width, height);
     t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     t.flipY = true;
     t.magFilter = smooth ? THREE.LinearFilter : THREE.NearestFilter;
@@ -67,31 +96,36 @@ runScene(async ({ THREE, renderer, inputs }) => {
     base: ["jpg", { srgb: true, mips: true }], signs: ["jpg", { srgb: true }], share: ["png", {}],
     screen: ["jpg", { srgb: true, mips: true }], depth: ["png", { smooth: false }], lamps: ["png", { smooth: false }], masks: ["png", {}],
   };
-  const fileOf = (k) => `${k}_${"lr"[side]}.${KINDS[k][0]}`;
-  const pickSide = () => {
-    const want = inputs.setting("screen");
-    if (want !== "Automatic") return want === "Right" ? 1 : 0;
-    const d = backdrop.display, all = d?.arrangement?.displays;
-    if (!d?.frame || !all || all.length < 2) return 0;
-    const mid = (f) => f[0] + f[2] / 2;
-    return mid(d.frame) > all.reduce((s, o) => s + mid(o.frame), 0) / all.length ? 1 : 0;
+  // The bake's pictures are a file to each half of the town. A display has those of the halves in its sight and no
+  // others (`load`): one half's, or both halves' side by side as one picture, so that nothing shows where they join.
+  const pictureOf = (k, halves) => {
+    const [a, b] = [...halves].map((half) => decode(`${k}_${half}.${KINDS[k][0]}`));
+    if (!b) return { data: a.data, width: a.width, height: a.height };
+    const width = a.width + b.width, data = new Uint8Array(4 * width * a.height);
+    for (let y = 0; y < a.height; y++) {
+      data.set(a.data.subarray(4 * a.width * y, 4 * a.width * (y + 1)), 4 * width * y);
+      data.set(b.data.subarray(4 * b.width * y, 4 * b.width * (y + 1)), 4 * (width * y + a.width));
+    }
+    return { data, width, height: a.height };
   };
-  const alone = () => (backdrop.display?.arrangement?.displays?.length ?? 1) < 2;
-  let side = pickSide();
+  let loaded = halvesIn(sight());
   const tex = {};
-  for (const k in KINDS) tex[k] = make(fileOf(k), KINDS[k][1]);
-  const glyphs = make("glyphs.png"), waves = make("waves.png", { tile: true });
+  for (const k in KINDS) tex[k] = make(pictureOf(k, loaded), KINDS[k][1]);
+  const glyphs = make(decode("glyphs.png")), waves = make(decode("waves.png"), { tile: true });
 
   const uT = uniform(0);                 // the scene's own clock: rain, steam, screens
   const uTW = uniform(0);                // the clock the displays share: water, people, traffic, boats, the neon
-  const uX0 = uniform(side ? 0 : -W2);   // where this half starts, in the camera's metres
+  const uX0 = uniform(loaded === "r" ? 0 : -W2);       // where the bake's pictures that are loaded start, in the camera's metres,
+  const uSpan = uniform(loaded.length * W2);           // and how far across they run: a half of the town, or both
   const uTraffic = uniform(inputs.setting("traffic"));
-  const uLight = uniform(inputs.dark ? 0 : 1);
+  // Increase Contrast and Reduce Transparency thin the mist, which is a veil over the town
+  const mistNow = () => (inputs.increaseContrast || inputs.reduceTransparency ? 0.4 : 1);
+  const uMist = uniform(mistNow());
   const uStill = uniform(inputs.reducedMotion ? 1 : 0);   // Reduce Motion: the rain stops falling, the rest crawls
   const uBreath = uniform(new THREE.Vector4());
   const buzz = [0, 1, 2].map(() => ({ at: uniform(new THREE.Vector4()), who: uniform(new THREE.Vector4()) }));
 
-  const bakeUV = (sx, sy) => vec2(sx.sub(uX0).div(W2), sy.div(HM).add(0.5));
+  const bakeUV = (sx, sy) => vec2(sx.sub(uX0).div(uSpan), sy.div(HM).add(0.5));
   // the bake's distance from the camera plane; and `level`: 1 on ground and roofs, 0 down a wall. (`size`: which
   // size of the picture to read. A vertex shader must say, and says the whole one, 0.)
   const depthAt = (sx, sy, size = null) => {
@@ -103,8 +137,6 @@ runScene(async ({ THREE, renderer, inputs }) => {
   // 1 where a live thing at this fragment is in front of the bake
   const shown = (bias = 0.4) => step(float(CAM_D).sub(positionWorld.z), depthAt(positionWorld.x, positionWorld.y).d.add(bias));
   const luma = (c) => dot(c, vec3(0.2126, 0.7152, 0.0722));
-  // light mode: the hour before dawn. The shadows fill with haze and the whole town lifts, the living things with it
-  const graded = (c) => mix(c, c.mul(1.22).add(vec3(0.13, 0.085, 0.12).mul(float(1).sub(luma(c)).clamp(0, 1).pow(2))), uLight);
   // A little mist lies in the town: thickest on the water and in the streets, gone by the rooftops, a touch more
   // of it the farther back one looks. It drifts in slow banks, and has no colour but the town's lights in it.
   // `sx, sy` where on the screen, `low` how much of it there is at that height in the town (lowMist; of the bake's
@@ -114,7 +146,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const bank = sin(sx.mul(0.045).add(sy.mul(0.02)).add(uTW.mul(turns(13)))).mul(sin(sy.mul(0.06).sub(sx.mul(0.015)).add(uTW.mul(turns(8))).add(1.3)))
       .add(sin(sx.mul(0.11).sub(sy.mul(0.07)).add(uTW.mul(turns(21)))).mul(0.4)).mul(0.36).add(0.5);
     const back = sy.div(HM).mul(0.3).add(1);
-    return mix(c, glow.mul(1.15).add(vec3(0.02, 0.026, 0.04)), low.mul(back).mul(bank.mul(0.5).add(0.5)).mul(0.21));
+    return mix(c, glow.mul(1.15).add(vec3(0.02, 0.026, 0.04)), low.mul(back).mul(bank.mul(0.5).add(0.5)).mul(uMist.mul(0.21)));
   };
 
   // What a big screen shows: a board of lamps, one every 30 cm, scrolling characters. `at` runs 0..1 over the
@@ -149,12 +181,12 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const r1 = texture(waves, vec2(across.div(34).add(drift(3)), away.div(5.6).add(drift(22)))).rgb;
     const r2 = texture(waves, vec2(across.div(21).sub(drift(5)), away.div(3.4).sub(drift(17)))).gbr;
     const ripple = r1.sub(0.5).mul(1.2).add(r2.sub(0.5).mul(0.8));
-    const slide = ripple.xy.mul(vec2(0.0012, 0.03)).mul(water);
+    const slide = ripple.xy.mul(vec2(float(0.0012 * W2).div(uSpan), 0.03)).mul(water);      // of the bake's pictures, which are a half of the town across, or both
     return { r1, r2, ripple, cuv: quv.add(slide.mul(smoothstep(0.7, 0.9, texture(tex.masks, quv.add(slide)).b))) };     // never reach past the bank
   };
   // and the spot of water that lies there, at `cuv`: the one the mirror is seen from, in place of (wx, wy)
   const mirrorSpot = (wx, wy, quv, cuv) => {
-    const moved = cuv.sub(quv).mul(vec2(W2, HM)), back = moved.y.div(SIN_E);
+    const moved = cuv.sub(quv).mul(vec2(uSpan, HM)), back = moved.y.div(SIN_E);
     return vec2(wx.add(moved.x.add(back).mul(Math.SQRT1_2)), wy.add(back.sub(moved.x).mul(Math.SQRT1_2)));
   };
 
@@ -168,7 +200,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const key = `${kind}${+puddles}`;
     if (pictures.has(key)) return pictures.get(key);
     const watery = kind === 4, lamped = watery || kind & 1, damp = watery || kind & 2;
-    const sx = positionWorld.x, sy = positionWorld.y, quv = uv();
+    const sx = positionWorld.x, sy = positionWorld.y, quv = bakeUV(sx, sy);
     const here = depthAt(sx, sy);
     const dd = here.d.sub(CAM_D);
     const wx = sx.mul(RIGHT[0]).add(sy.mul(UP[0])).add(dd.mul(DIR[0]));
@@ -261,31 +293,31 @@ runScene(async ({ THREE, renderer, inputs }) => {
     col = misted(col, sx, sy, masks.g, around);
 
     const m = new THREE.MeshBasicNodeMaterial();
-    m.colorNode = graded(col);
+    m.colorNode = col;
     pictures.set(key, m);
     return m;
   };
-  // The tiles: for each half of the town a sheet of each kind, a run of like tiles in a row drawn as one strip. Only
-  // the half this display plays is drawn. `puddly` are the live things that Low Power does without, with the rings.
+  // The tiles: for each half of the town a sheet of each kind, a run of like tiles in a row drawn as one strip. A half
+  // that is out of sight is not drawn. `puddly` are the live things that Low Power does without, with the rings.
   const sheets = [], puddly = [];
   for (const s of [0, 1]) {
     const kinds = world.tiles["lr"[s]], nx = world.tiles.w, ny = world.tiles.h, x0 = s ? 0 : -W2;
-    const P = [[], [], [], [], []], T = [[], [], [], [], []];
+    const P = [[], [], [], [], []];
     for (let j = 0; j < ny; j++) for (let i = 0, k; i < nx; i = k) {
       const kind = +kinds[j * nx + i];
       for (k = i + 1; k < nx && +kinds[j * nx + k] === kind; k++);
       const u0 = i / nx, u1 = k / nx, v0 = 1 - (j + 1) / ny, v1 = 1 - j / ny;
-      for (const [u, v] of [[u0, v0], [u1, v0], [u1, v1], [u0, v0], [u1, v1], [u0, v1]]) P[kind].push(x0 + u * W2, (v - 0.5) * HM, -2400), T[kind].push(u, v);
+      for (const [u, v] of [[u0, v0], [u1, v0], [u1, v1], [u0, v0], [u1, v1], [u0, v1]]) P[kind].push(x0 + u * W2, (v - 0.5) * HM, -2400);
     }
     P.forEach((p, kind) => {
       if (!p.length) return;
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.Float32BufferAttribute(p, 3));
-      g.setAttribute("uv", new THREE.Float32BufferAttribute(T[kind], 2));
       const mesh = new THREE.Mesh(g);
       mesh.frustumCulled = false;
+      mesh.userData.within = [x0, -HM / 2, x0 + W2, HM / 2];
       scene.add(mesh);
-      sheets.push({ mesh, kind, side: s });
+      sheets.push({ mesh, kind });
     });
   }
 
@@ -296,7 +328,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
   // the wall's foot. Either way it is hidden where the bake has something nearer than its line. Then it picks
   // another spot. The drops have no light of their own: they show what the town lights near them.
   // Two sheets of them, the second sparser, longer and fainter. For each: how wide a splash, how long a drop's
-  // streak, how fast it falls, how far it is seen to fall, how bright, and how many are falling at once.
+  // streak, how fast it falls, how far it is seen to fall, how bright, and how many are falling at once on a half of the town.
   const showers = [[0.26, 1.6, 9, 32.5, 1, 3170], [0.36, 2.1, 8, 43.8, 0.85, 1880]].map(([wide, long, fast, high, weight, count], sheet) => {
     // A drop is a streak and a splash. The streak is one long triangle, as wide as the drop at its head and running
     // to a point past where the tail has faded: fewer pixels than a card, and thin cards are dear for what they show.
@@ -305,14 +337,19 @@ runScene(async ({ THREE, renderer, inputs }) => {
     g.setAttribute("uv", new THREE.Float32BufferAttribute([0, 0, 1, 0, 0.5, 1.3, 0, 0, 1, 0, 1, 1, 0, 1], 2));
     g.setAttribute("part", new THREE.Float32BufferAttribute([0, 0, 0, 1, 1, 1, 1], 1));
     g.setIndex([0, 1, 2, 3, 4, 5, 3, 5, 6]);
-    g.instanceCount = count;
-    const id = instanceIndex.add(uint(sheet * 65536));
+    // The town is ruled into squares with a drop to each, of a size that gives a half of the town its `count`: the
+    // half, and under its lower edge as far as a drop is seen to fall, so that the rain is no thinner at the bottom
+    // of the screen (down there the ground is taken to run on as it left the picture). Only the squares in sight
+    // have their drop worked out, `cells`: the first of them across and up, and how many there are across (`look`).
+    // So the rain is the town's, wherever the display's window on it is, and none of it falls out of sight.
+    const under0 = high * COS_E, CELL = Math.sqrt(W2 * (HM + under0) / count), cells = uniform(new THREE.Vector3());
+    const nth = instanceIndex.toFloat(), row = floor(nth.add(0.5).div(cells.z));
+    const square = vec2(cells.x.add(nth.sub(row.mul(cells.z))), cells.y.add(row));
+    const id = square.x.add(256).add(square.y.add(256).mul(1024)).toUint().add(uint(sheet * 1048576));     // the square's number: never below nothing, which `hash` cannot take
     const t = uT.mul(fast / (high + long)).add(hash(id)), fall = fract(t);
     const seed = id.mul(uint(9781)).add(floor(t).toUint().mul(uint(6271)));                         // a new one every fall
-    // the spot: anywhere in the picture, or under its lower edge by as far as a drop is seen to fall, so that the
-    // rain is no thinner at the bottom of the screen. Down there the ground is taken to run on as it left the picture.
-    const under0 = high * COS_E;
-    const sxL = uX0.add(hash(seed).mul(W2)), syL = hash(seed.add(uint(17))).mul(HM + under0).sub(HM / 2 + under0);
+    // the spot: anywhere in its square
+    const sxL = square.x.add(hash(seed)).mul(CELL), syL = square.y.add(hash(seed.add(uint(17)))).mul(CELL);
     const syIn = syL.max(-HM / 2 + 0.05);
     const farOf = (d, sy) => d.sub(CAM_D).mul(COS_E).add(sy.mul(SIN_E));                            // how deep into the picture a point is
     const spot = depthAt(sxL, syIn, float(0)), level = step(0.5, spot.level);
@@ -344,15 +381,20 @@ runScene(async ({ THREE, renderer, inputs }) => {
     // (brighter in the dark, to the eye's measure). So the card writes the difference the rain makes, written that
     // way: itself, as `fragmentNode`, which the kit's own writing-out (canvasOutput) leaves alone.
     const under = texture(tex.base, bakeUV(px, py), float(0)).rgb;
-    const written = (c) => sRGBTransferOETF(graded(c).mul(uGain));
+    const written = (c) => sRGBTransferOETF(c.mul(uGain));
     m.fragmentNode = vec4(written(under.add(rain)).sub(written(under)).max(0), 1);
     const mesh = new THREE.Mesh(g, m);
     mesh.frustumCulled = false;
     mesh.renderOrder = 0.5;      // over the picture, under everything that lives in it
+    // for `look`: the squares; and how far a drop shows to the right of its spot (it comes down on a slant), to
+    // the left of it (its own width), above it, and (past a wall) below it
+    mesh.userData.rain = { cells, CELL, right: 0.05 * high * COS_E + wide, left: wide, above: under0, below: (high / 2 + long) * COS_E };
     scene.add(mesh);
     return mesh;
   });
 
+  // A thing is drawn while it is in sight (`furnish`) and has not been done without (`dress`).
+  const show = (mesh) => { mesh.visible = mesh.userData.seen !== false && mesh.userData.worn !== false; };
   // `sheetsOfRain`: 2; 1 in Low Power; 0 once Reduce Motion has stopped it
   let dressed = "";
   const dress = (sheetsOfRain, puddles) => {
@@ -360,7 +402,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
     if (next === dressed) return;
     dressed = next;
     for (const sh of sheets) sh.mesh.material = picture(sh.kind, puddles);
-    for (const mesh of puddly) mesh.visible = puddles;
+    for (const mesh of puddly) mesh.userData.worn = puddles, show(mesh);
     showers.forEach((mesh, i) => { mesh.visible = i < sheetsOfRain; });
   };
 
@@ -389,15 +431,43 @@ runScene(async ({ THREE, renderer, inputs }) => {
     g.setAttribute("emi", new THREE.Float32BufferAttribute(E, 3));
     return g;
   };
-  const instanced = (g, count, attrs) => {
+  // `within`: for each of them, the box on the screen [left, bottom, right, top] that it is never seen out of
+  // (`reach`); or one box for them all. Those with nothing in sight are not worked out or drawn (`sift`).
+  const instanced = (g, count, attrs, within = null) => {
     g.instanceCount = count;
-    for (const [name, size, data] of attrs) g.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(data), size));
+    const live = attrs.map(([name, size, data]) => {
+      const a = new THREE.InstancedBufferAttribute(new Float32Array(data), size);
+      g.setAttribute(name, a);
+      return a;
+    });
+    if (within) g.userData.sift = { live, all: live.map((a) => a.array.slice()), within: Array.isArray(within[0]) ? within : Array(count).fill(within), kept: Int32Array.from({ length: count }, (v, i) => i), n: count };
     return g;
   };
-  const add = (g, m, order) => {
+  // Of a thing's instances, those with anything of them in the box `see`: they are moved up to the front of its
+  // lists, still in the order they were made in, and only they are drawn. How many they are.
+  const sift = (g, see) => {
+    const s = g.userData.sift;
+    let n = 0, same = true;
+    for (let i = 0; i < s.within.length; i++) {
+      const box = s.within[i];
+      if (box[0] >= see[2] || box[2] <= see[0] || box[1] >= see[3] || box[3] <= see[1]) continue;
+      if (s.kept[n] !== i) same = false, s.kept[n] = i;
+      n++;
+    }
+    if (same && n === s.n) return n;
+    s.n = g.instanceCount = n;
+    s.live.forEach((a, k) => {
+      const size = a.itemSize, all = s.all[k], some = a.array;
+      for (let j = 0; j < n; j++) for (let c = 0, from = s.kept[j] * size, to = j * size; c < size; c++) some[to + c] = all[from + c];
+      a.needsUpdate = true;
+    });
+    return n;
+  };
+  const add = (g, m, order, within = null) => {
     const mesh = new THREE.Mesh(g, m);
     mesh.frustumCulled = false;
     mesh.renderOrder = order;
+    if (within) mesh.userData.within = within;
     scene.add(mesh);
     return mesh;
   };
@@ -433,7 +503,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const facing = vec3(0.5, 0.5, 0.6).add(vec3(0.3, 0.34, 0.5).mul(max(dot(n, vec3(...MOON)), 0))).add(vec3(0.5).mul(max(n.z, 0)));
     const shaded = varying(albedo.mul(facing)), own_ = varying(attribute("emi", "vec3").add(albedo.mul(two).mul(lamp)));
     const glow = lightAt(positionWorld.x, positionWorld.y);
-    m.colorNode = graded(misted(shaded.mul(light(glow).add(vec3(0.07, 0.075, 0.11))).add(own_), positionWorld.x, positionWorld.y, varying(lowMist(at.z)), glow));
+    m.colorNode = misted(shaded.mul(light(glow).add(vec3(0.07, 0.075, 0.11))).add(own_), positionWorld.x, positionWorld.y, varying(lowMist(at.z)), glow);
     m.opacityNode = varying(alpha).mul(clear);
     return m;
   };
@@ -483,11 +553,16 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const nearer = hit.mul(step(t, best.t));
     return { t: mix(best.t, t, nearer), hit: best.hit.max(hit), albedo: mix(best.albedo, albedo, nearer), emi: mix(best.emi, emi, nearer) };
   }, { t: float(1e6), hit: float(0), albedo: vec3(0), emi: vec3(0) });
+  const REACH = 1.3;      // metres up or down the screen that a ripple shows a thing from: more, 2 times in 100
+  // the box on the screen that the mirror image of a thing of this size is in, for as long as the thing is among these places
+  const imageOf = (places, [wide, tall, high], pad = 0) =>
+    reach(places.map(([x, y, z]) => [x, y, 2 * world.water_z - z - high / 2]), Math.max(wide, tall + 2 * REACH) / 2 + pad);
   // `shape`: size, how wide and tall the mirror image is on the screen and how high the thing stands; struck(o, d),
   // what a line from `o` (measured from the thing's foot) along `d` strikes of it; and clear(x, y), for what stands
   // on something: 1 where a line of sight that comes up past the level of its foot there is clear of what it stands on.
-  const mirrored = (count, attrs, where, alpha, shape, light = (glow) => glow.mul(2.6)) => {
-    const wz = world.water_z, REACH = 1.3;      // metres up or down the screen that a ripple shows a thing from: more, 2 times in 100
+  // `within`: as `instanced` takes it, for the images.
+  const mirrored = (count, attrs, within, where, alpha, shape, light = (glow) => glow.mul(2.6)) => {
+    const wz = world.water_z;
     const [wide, tall, high] = shape.size;
     const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, depthTest: false });
     const mid = viewOf(vec3(where.xy, where.z.add(high / 2).negate().add(2 * wz)));
@@ -509,13 +584,14 @@ runScene(async ({ THREE, renderer, inputs }) => {
     // the same sides of a thing as the eye is. And the water gives back a little less than it is shown (picture).
     const there = viewOf(foot.add(o).add(d.mul(got.t)));
     const lit = shape.baked ? texture(tex.base, bakeUV(there.x, there.y), float(1.3)).rgb : got.albedo.mul(light(glow).add(vec3(0.07, 0.075, 0.11))).add(got.emi);
-    m.colorNode = graded(lit.mul(vec3(0.82, 0.9, 0.97)));
+    m.colorNode = lit.mul(vec3(0.82, 0.9, 0.97));
     m.opacityNode = got.hit.mul(water).mul(clear).mul(varying(alpha)).mul(0.9);
-    puddly.push(add(instanced(card(), count, attrs), m, 0.45));
+    puddly.push(add(instanced(card(), count, attrs, within), m, 0.45));
   };
+  const PERSON = [2.2, 2.1, 2.3];      // of somebody's mirror image, the `size`
   // somebody, as `body` and `canopy` build them, but for the turn of their head and their sway: of an umbrella, its underside
   const mirroredPerson = (brolly, paint, second, lamp, clear) => ({
-    size: [2.2, 2.1, 2.3],
+    size: PERSON,
     clear,
     struck: (o, d) => {
       const coat = varying(paint), over = varying(second);
@@ -555,9 +631,9 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const C = world.canal[1], h = world.canal_w / 2;
     const inCanal = (x, y) => (Math.abs(y - C[1]) < h && x < C[0] + h) || (Math.abs(x - C[0]) < h && y < C[1] + h);
     // a thing's image lies as far toward the eye as the thing is high: the roof's, 2.4 m in x and in y, from a metre off the middle
-    const mp = world.moored.filter(([x, y]) => inCanal(x - 3.4, y - 3.4)).flat();
+    const SIZE = [6.8, 6.0, 2.55], lying = world.moored.filter(([x, y]) => inCanal(x - 3.4, y - 3.4)), mp = lying.flat();
     const p = attribute("mp", "vec4");
-    mirrored(mp.length / 4, [["mp", 4, mp]], vec3(p.xy, world.water_z - 0.15), float(1), mirroredBoat(p.zw, [6.8, 6.0, 2.55], (box) => [
+    mirrored(mp.length / 4, [["mp", 4, mp]], lying.map(([x, y]) => imageOf([[x, y, world.water_z - 0.15]], SIZE)), vec3(p.xy, world.water_z - 0.15), float(1), mirroredBoat(p.zw, SIZE, (box) => [
       box([-0.9, -3.3, 0], [0.9, 3.3, 0.9]), box([-0.93, -1.88, 0.9], [0.93, 1.08, 2.25]), box([-1.1, -2.1, 2.25], [1.1, 1.3, 2.5]), box([-0.2, 2.5, 1.85], [0.2, 2.9, 2.35]),
     ], true));
   }
@@ -577,9 +653,9 @@ runScene(async ({ THREE, renderer, inputs }) => {
     // Held low, close over the head: from where the eye is its near edge then hides the holder's head, and it is an
     // umbrella somebody is under. A quarter of a metre higher the head showed beneath it, and it was a hat.
     const canopy = () => boxes([{ c: [0, 0, 1.8], r: 1.0, h: 0.34, tint: 2 }]);
-    const folk = (count, attrs, where, ahead, alpha, opts, brolly = true) => {
-      add(instanced(body(brolly), count, attrs), solid(where, ahead, coat, alpha, opts), 2);
-      if (brolly) add(instanced(canopy(), count, attrs), solid(where, ahead, coat, alpha, { ...opts, canopy: true }), 2.5);
+    const folk = (count, attrs, within, where, ahead, alpha, opts, brolly = true) => {
+      add(instanced(body(brolly), count, attrs, within), solid(where, ahead, coat, alpha, opts), 2);
+      if (brolly) add(instanced(canopy(), count, attrs, within), solid(where, ahead, coat, alpha, { ...opts, canopy: true }), 2.5);
     };
     const COATS = [[0.02, 0.02, 0.03], [0.05, 0.05, 0.08], [0.3, 0.05, 0.08], [0.05, 0.12, 0.3], [0.4, 0.3, 0.06], [0.35, 0.33, 0.3]];
     const UMBRELLAS = [[0.6, 0.62, 0.66], [0.6, 0.62, 0.66], [0.55, 0.03, 0.05], [0.6, 0.45, 0.04], [0.04, 0.3, 0.55], [0.5, 0.1, 0.35], [0.02, 0.02, 0.03], [0.05, 0.4, 0.3]];
@@ -595,7 +671,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
       const k = phase.div(Math.PI), f = fract(k);
       return { age: mix(float(1).sub(f), f, step(0, way)), side: fract(floor(k).mul(0.5)).mul(4).sub(1).mul(0.13) };      // a step old; left foot, right foot
     };
-    const rings = (count, attrs, at, ahead, { age, side }, on) => {
+    const rings = (count, attrs, within, at, ahead, { age, side }, on) => {
       if (!count) return;
       const foot = vec3(at.xy.sub(ahead.mul(age.mul(STEP))).add(vec2(ahead.y, ahead.x.negate()).mul(side)), at.z);
       const mid = viewOf(foot);
@@ -609,9 +685,9 @@ runScene(async ({ THREE, renderer, inputs }) => {
       const dying = float(1).sub(old).mul(smoothstep(0, 0.1, old));
       const puddle = smoothstep(0.1, 0.4, texture(tex.masks, bakeUV(positionWorld.x, positionWorld.y)).b);
       const light = varying(luma(lightAt(mid.x, mid.y)));
-      m.colorNode = graded(texture(tex.base, bakeUV(positionWorld.x, positionWorld.y)).rgb.mul(1.2).add(vec3(0.75, 0.85, 1).mul(light.mul(1.5).add(0.07))));
+      m.colorNode = texture(tex.base, bakeUV(positionWorld.x, positionWorld.y)).rgb.mul(1.2).add(vec3(0.75, 0.85, 1).mul(light.mul(1.5).add(0.07)));
       m.opacityNode = ring.mul(dying).mul(puddle).mul(varying(on)).mul(0.5).mul(shown(0.3));      // a wheel's ripples are at 0.75, and there are more of them
-      puddly.push(add(instanced(card(), count, attrs), m, 1));
+      puddly.push(add(instanced(card(), count, attrs, within), m, 1));
     };
 
     // People have dice of their own. Once they threw the town's, 2027 times; the town's are moved on as far, so that
@@ -625,7 +701,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
     // (but the one to the shrine), and at an end they stand a while before they turn. All the ways' points are in one
     // list. Of each: where it is, how far to either side of the line people keep from there on, and how high the
     // bridge deck from there to the next point rises (0 on the ground).
-    const wa = [], wp = [], wc = [], wu = [], points = [];
+    const wa = [], wp = [], wc = [], wu = [], ww = [], points = [];      // ww: where on the screen a walker is ever seen (`reach`)
     const TURN = 3;                                                 // metres over which a corner is turned
     let most = 2;
     for (const w of world.walks) {
@@ -633,12 +709,15 @@ runScene(async ({ THREE, renderer, inputs }) => {
       let len = 0;
       w.pts.forEach((q, k) => { points.push(new THREE.Vector4(...q)), len += k ? Math.hypot(q[0] - w.pts[k - 1][0], q[1] - w.pts[k - 1][1]) : 0; });
       most = Math.max(most, w.pts.length);
+      // nobody on this way is ever seen out of this box on the screen: the way, as far to its sides as they keep, up over its bridges
+      const beside = Math.max(...w.pts.map((q) => q[2])), rise = Math.max(...w.pts.map((q) => q[3]));
+      const walked = reach(w.pts.flatMap(([x, y]) => [[x, y, 0], [x, y, rise + 2.5]]), beside + 2.5);
       for (let i = 0; i < w.n; i++) {
         const at = (i + lot()) / w.n, pace = 1.0 + 0.5 * lot(), side = 0.15 + 0.85 * lot(), own = lot();
         wa.push(first, w.pts.length, len);                          // the way: its first point, how many, how long
         // where in the way there and back, how many of those in a LONG (a pace, and 8 to 16 s stood at each end), how far to the side, and a number of one's own
         wp.push(at, Math.max(1, Math.round(LONG / (2 * (len / pace + 8 + 8 * ((own * 31.7) % 1))))) / LONG, side, own);
-        wc.push(...COATS[Math.floor(lot() * COATS.length)]), wu.push(...UMBRELLAS[Math.floor(lot() * UMBRELLAS.length)]);
+        wc.push(...COATS[Math.floor(lot() * COATS.length)]), wu.push(...UMBRELLAS[Math.floor(lot() * UMBRELLAS.length)]), ww.push(walked);
       }
     }
     {
@@ -671,8 +750,8 @@ runScene(async ({ THREE, renderer, inputs }) => {
       const where = vec3(at, abs(sin(s.mul(4.2).add(p.w.mul(9)))).mul(0.045).mul(moving).add(0.16).add(lift));
       const alpha = step(p.w, uTraffic.mul(0.6).add(0.4));
       const walking = [["wa", 3, wa], ["wp", 4, wp]];
-      folk(wp.length / 4, [...walking, ["coat", 3, wc], ["brolly", 3, wu]], where, ahead.mul(out), alpha, { second: brolly, lamp: step(0.9, p.w).mul(0.5) });
-      rings(wp.length / 4, walking, vec3(at, 0.17), ahead.mul(out), tread(s.mul(4.2).add(p.w.mul(9)), out), alpha.mul(moving).mul(step(lift, 0.01)));      // no puddle up on a deck
+      folk(wp.length / 4, [...walking, ["coat", 3, wc], ["brolly", 3, wu]], ww, where, ahead.mul(out), alpha, { second: brolly, lamp: step(0.9, p.w).mul(0.5) });
+      rings(wp.length / 4, walking, ww, vec3(at, 0.17), ahead.mul(out), tread(s.mul(4.2).add(p.w.mul(9)), out), alpha.mul(moving).mul(step(lift, 0.01)));      // no puddle up on a deck
     }
 
     // Those who are going nowhere, standing where the town was built with them (blender/city.py, person). Each
@@ -681,16 +760,18 @@ runScene(async ({ THREE, renderer, inputs }) => {
     for (const under of [1, 0]) {                                   // those under an umbrella, then those without
       const ia = [], ib = [], ic = [], io = [], sa = [], sb = [];   // sa, sb: those of them who stroll, for the rings their feet make
       const la = [], lb = [], lc = [], lo = [];                     // and those down on the boat landing, for the water to mirror
+      const iw = [], sw = [], lw = [];                              // and where on the screen each of those is ever seen (`reach`, `imageOf`)
       for (const [x, y, z, yaw, cr, cg, cb, ur, ug, ub, held, lit, dx, dy, seen] of world.idle) {
         if (held !== under) continue;
         const far = Math.hypot(dx, dy);
         // the stroll, how many times there and back in a second, and a number of one's own
         const mine = [dx, dy, far ? Math.max(1, Math.round(LOOP * 0.7 * (0.8 + 0.4 * lot()) / (2 * far))) / LOOP : 0, lot()];
         if (!seen) continue;      // behind the town wherever they stand or stroll (tools/post.py): never drawn, though the dice are thrown for them as for anybody
-        ia.push(x, y, z, yaw);
+        const about = reach([[x, y, z], [x, y, z + 2.2], [x + dx, y + dy, z], [x + dx, y + dy, z + 2.2]], 2);
+        ia.push(x, y, z, yaw), iw.push(about);
         ib.push(...mine);
-        if (far) sa.push(x, y, z, yaw), sb.push(...mine);
-        if (z < 0) la.push(x, y, z, yaw), lb.push(...mine), lc.push(cr, cg, cb), lo.push(ur, ug, ub, lit);      // only the landing's foot is below the quays
+        if (far) sa.push(x, y, z, yaw), sb.push(...mine), sw.push(about);
+        if (z < 0) la.push(x, y, z, yaw), lb.push(...mine), lc.push(cr, cg, cb), lo.push(ur, ug, ub, lit), lw.push(imageOf([[x, y, z], [x + dx, y + dy, z]], PERSON, 0.5));      // only the landing's foot is below the quays
         ic.push(cr, cg, cb), io.push(ur, ug, ub, lit);
       }
       const a = attribute("ia", "vec4"), b = attribute("ib", "vec4"), over = attribute("io", "vec4");
@@ -705,13 +786,13 @@ runScene(async ({ THREE, renderer, inputs }) => {
       const where = vec3(a.xy.add(b.xy.mul(gone)).add(shuffle), a.z.add(abs(sin(gone.mul(far).mul(4.2))).mul(0.045).mul(going)));
       const sway = vec2(sin(slow.mul(3).add(own.mul(5))).mul(0.04), sin(slow.mul(2).add(own.mul(2))).mul(0.02));
       const standing = [["ia", 4, ia], ["ib", 4, ib], ["coat", 3, ic], ["io", 4, io]];
-      folk(ia.length / 4, standing, where, ahead, float(1), { second: over.rgb, lamp: over.a, bend: (v) => v.add(vec3(sway.mul(v.z), 0)) }, !!under);
+      folk(ia.length / 4, standing, iw, where, ahead, float(1), { second: over.rgb, lamp: over.a, bend: (v) => v.add(vec3(sway.mul(v.z), 0)) }, !!under);
       if (la.length) {
         const [lx, ly, reach] = world.landing;
-        mirrored(la.length / 4, [["ia", 4, la], ["ib", 4, lb], ["coat", 3, lc], ["io", 4, lo]], where, float(1),
+        mirrored(la.length / 4, [["ia", 4, la], ["ib", 4, lb], ["coat", 3, lc], ["io", 4, lo]], lw, where, float(1),
           mirroredPerson(!!under, coat, over.rgb, over.a, (x, y) => step(reach, float(lx + ly).sub(x).sub(y))));      // out past the landing's edge
       }
-      rings(sa.length / 4, [["ia", 4, sa], ["ib", 4, sb]], vec3(where.xy, a.z.add(0.01)), ahead, tread(gone.mul(far).mul(4.2), step(lap, 0.5).mul(2).sub(1)), going);
+      rings(sa.length / 4, [["ia", 4, sa], ["ib", 4, sb]], sw, vec3(where.xy, a.z.add(0.01)), ahead, tread(gone.mul(far).mul(4.2), step(lap, 0.5).mul(2).sub(1)), going);
     }
 
     // The dance round the drum tower: two rings, one going each way. A step runs round each ring like a wave,
@@ -727,11 +808,12 @@ runScene(async ({ THREE, renderer, inputs }) => {
     }
     {
       const p = attribute("da", "vec4");
+      const [cx, cy] = world.dance.c, round = Math.max(...world.dance.rings.map(([r]) => r));
       const angle = p.y.add(uTW.mul(p.z)).mul(TAU);
       const wave = uTW.mul(turns(128)).add(p.y.mul(TAU * 3));       // by once in 8 s, three of them to a ring
       const where = vec3(vec2(cos(angle), sin(angle)).mul(p.x).add(vec2(...world.dance.c)), abs(sin(wave.mul(2))).mul(0.07).add(0.16));
       const face = angle.add(p.z.sign().mul(Math.PI / 2)).add(sin(wave).mul(0.9));
-      folk(da.length / 4, [["da", 4, da], ["coat", 3, dc], ["brolly", 3, du]], where, vec2(cos(face), sin(face)), float(1),
+      folk(da.length / 4, [["da", 4, da], ["coat", 3, dc], ["brolly", 3, du]], reachBlock(cx - round, cy - round, cx + round, cy + round, 0, 2.5, 2), where, vec2(cos(face), sin(face)), float(1),
         { second: brolly, bend: (v) => v.add(vec3(sin(wave).mul(0.05).mul(v.z), 0, 0)) });
     }
   }
@@ -754,7 +836,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const on = varying(attribute("position", "vec3")), side = varying(step(abs(attribute("normal", "vec3").z), 0.5));      // as built: positionLocal is by now where it is seen
     const ribs = float(1).sub(step(fract(on.x.add(on.y).add(p[0] + p[1]).div(0.32)), 0.5).mul(step(on.z, drop + 2.55)).mul(side).mul(0.3));
     const dim = vec3(0.07, 0.075, 0.11);
-    add(instanced(hung, 1, []), solid(vec3(...p), vec2(0, 1), vec3(0), float(1),
+    add(instanced(hung, 1, [], reach([p, [p[0], p[1], zb]], 5)), solid(vec3(...p), vec2(0, 1), vec3(0), float(1),
       { bend: (v) => v.sub(swing.mul(v.z)), light: (glow) => glow.mul(2.6).add(dim).mul(ribs).sub(dim) }), 2);
   });
 
@@ -762,13 +844,15 @@ runScene(async ({ THREE, renderer, inputs }) => {
   {
     const PAINTS = [[0.75, 0.55, 0.05], [0.75, 0.55, 0.05], [0.06, 0.06, 0.08], [0.6, 0.6, 0.64], [0.55, 0.06, 0.08], [0.06, 0.25, 0.6], [0.05, 0.45, 0.4], [0.6, 0.2, 0.5]];
     const la = [], lb = [], lp = [], lc = [];      // lp: where along its lane a cab starts, its laps a second, and how busy the road must be for it to be out
+    const lw = [];                                 // and where on the screen it is ever seen: its lane, with its lamps on the road ahead and its ripples behind
     for (const lane of world.lanes) {
       const len = Math.hypot(...lane.b.map((v, i) => v - lane.a[i]));
       const loops = Math.max(1, Math.round(LOOP * lane.speed / len));
+      const road = reach([lane.a, lane.b, [lane.a[0], lane.a[1], 2], [lane.b[0], lane.b[1], 2]], 14);
       for (let i = 0; i < lane.n; i++) {
         la.push(...lane.a), lb.push(...lane.b);
         lp.push((i + 0.15 + 0.7 * rnd()) / lane.n, loops / LOOP, rnd());
-        lc.push(...pick(PAINTS));
+        lc.push(...pick(PAINTS)), lw.push(road);
       }
     }
     const N = lp.length / 3, moving = [["la", 3, la], ["lb", 3, lb], ["lp", 3, lp]];
@@ -790,9 +874,9 @@ runScene(async ({ THREE, renderer, inputs }) => {
       { c: [0, -0.3, 0.94], s: [1.7, 2.3, 0.55], taper: [0.8, 0.75], col: GLASS },
       { c: [0, 2.2, 0.55], s: [1.6, 0.08, 0.16], emi: [1.2, 1.1, 0.9] },
       { c: [0, -2.2, 0.6], s: [1.6, 0.08, 0.14], emi: [1.0, 0.06, 0.04] },
-    ]), N, [...moving, ["lc", 3, lc]]), solid(onRoad, ahead, paint, alpha), 2);
+    ]), N, [...moving, ["lc", 3, lc]], lw), solid(onRoad, ahead, paint, alpha), 2);
     // headlamps on the wet road ahead
-    add(instanced(card(), N, moving), pool(vec3(onRoad.xy.add(ahead.mul(5.2)), a.z.add(0.03)), ahead, vec2(3.2, 7), vec3(1, 0.88, 0.7), alpha.mul(0.3)), 1);
+    add(instanced(card(), N, moving, lw), pool(vec3(onRoad.xy.add(ahead.mul(5.2)), a.z.add(0.03)), ahead, vec2(3.2, 7), vec3(1, 0.88, 0.7), alpha.mul(0.3)), 1);
     // And the wet road answers. Where a cab has just crossed a puddle the puddle shivers, ripples opening out from its
     // wheels and dying away behind it; and off the puddle it is crossing a little spray hangs at its tail. On dry
     // stone, nothing.
@@ -807,14 +891,14 @@ runScene(async ({ THREE, renderer, inputs }) => {
       const ripple = smoothstep(0.1, 1, sin(side.mul(7).sub(behind.mul(1.3)).add(wobble).sub(uTW.mul(turns(640))))).pow(2);
       const dying = float(1).sub(behind.div(12)).pow(2).mul(smoothstep(0, 1, behind)).mul(float(1).sub(smoothstep(0.55, 1, side)));
       // a ripple shows by what the puddle has in it: the lights it mirrors, and a little of the sky's grey
-      m.colorNode = graded(texture(tex.base, bakeUV(positionWorld.x, positionWorld.y)).rgb.mul(1.2).add(vec3(0.75, 0.85, 1).mul(light.mul(1.5).add(0.07))));
+      m.colorNode = texture(tex.base, bakeUV(positionWorld.x, positionWorld.y)).rgb.mul(1.2).add(vec3(0.75, 0.85, 1).mul(light.mul(1.5).add(0.07)));
       m.opacityNode = ripple.mul(dying).mul(puddle).mul(varying(alpha)).mul(0.75).mul(shown(0.3));
-      puddly.push(add(instanced(card(), N, moving), m, 1));
+      puddly.push(add(instanced(card(), N, moving, lw), m, 1));
       const s = lying();
       s.positionNode = viewOf(vec3(onRoad.xy.sub(ahead.mul(3.6)), a.z.add(0.5))).add(vec3(positionLocal.xy.mul(vec2(5, 2.4)), 0.5));
-      s.colorNode = graded(vec3(0.8, 0.88, 1).mul(light.mul(2.5).add(0.3)));
+      s.colorNode = vec3(0.8, 0.88, 1).mul(light.mul(2.5).add(0.3));
       s.opacityNode = soft(alpha.mul(0.48)).mul(puddle).mul(shown(1));
-      puddly.push(add(instanced(card(), N, moving), s, 3));
+      puddly.push(add(instanced(card(), N, moving, lw), s, 3));
     }
   }
 
@@ -823,6 +907,8 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const [A, C, E] = world.canal, R = 20;
     const S1 = C[0] - R - A[0], SA = Math.PI / 2 * R, S2 = C[1] - R - E[1], LEN = S1 + SA + S2;
     const N = 10, bp = [], bc = [];
+    // where on the screen they are ever seen, boat and lamp and wake and mirror image: about the canals they sail
+    const afloat = reach([A, C, E].flatMap(([x, y]) => [[x, y, world.water_z - 2], [x, y, world.water_z + 1.5]]), 12);
     const LANE = 3.4, HALF = 0.97;      // each keeps this far to its right of the middle of the canal; half a boat's beam
     const loops = Math.max(1, Math.round(LOOP * 2.3 / LEN));
     for (let i = 0; i < N; i++) {
@@ -873,12 +959,12 @@ runScene(async ({ THREE, renderer, inputs }) => {
       { c: [0, -0.4, 1.25], s: [2.2, 3.4, 0.16], taper: [0.75, 0.92], col: [0.5, 0.12, 0.1] },
       { c: [0, 2.7, 0.7], s: [0.08, 0.08, 0.35], col: [0.03, 0.03, 0.04] },
       { c: [0, 2.7, 1.05], s: [0.4, 0.4, 0.36], emi: [1.3, 0.5, 0.12] },
-    ]), N, [["bp", 4, bp], ["bc", 3, bc]]);
+    ]), N, [["bp", 4, bp], ["bc", 3, bc]], afloat);
     // lit mostly by its own lamp and windows: what lies in the water about it is the town's reflection, not light falling on it
     const lamplit = (glow) => mix(vec3(luma(glow)), glow, 0.25).mul(0.9).add(vec3(0.3, 0.2, 0.1));
     add(g, solid(where, ahead, attribute("bc", "vec3"), alpha, { bias: 0.15, bend: rocked, light: lamplit }), 2);
     // and in the water its image: hull, cabin with its lit windows, roof and lamp, as above but for the rocking
-    mirrored(N, [["bp", 4, bp], ["bc", 3, bc]], where, alpha, mirroredBoat(ahead, [6.6, 5.0, 1.4], (box, at) => {
+    mirrored(N, [["bp", 4, bp], ["bc", 3, bc]], afloat, where, alpha, mirroredBoat(ahead, [6.6, 5.0, 1.4], (box, at) => {
       const hull = box([-0.97, -3.4, 0], [0.97, 3.4, 0.7]), cabin = box([-0.9, -1.9, 0.7], [0.9, 1.1, 1.25]);
       const roof = box([-1.0, -2.05, 1.25], [1.0, 1.25, 1.41]), lamp = box([-0.2, 2.5, 1.05], [0.2, 2.9, 1.41]);
       const p = at(cabin.t);
@@ -890,7 +976,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
         { ...lamp, albedo: vec3(0), emi: vec3(1.3, 0.5, 0.12) },
       ];
     }), lamplit);
-    const boats = () => instanced(card(), N, [["bp", 4, bp]]);
+    const boats = () => instanced(card(), N, [["bp", 4, bp]], afloat);
     add(boats(), glowing(where.add(vec3(ahead.mul(2.7), 1.2)), 4.2, vec3(1, 0.5, 0.15), alpha.mul(0.5), 0.2), 3);
     // and its light lying on the water around the boat
     add(boats(), pool(where.add(vec3(ahead.mul(1.4), 0.25)), ahead, vec2(8, 12), vec3(1, 0.5, 0.15), alpha.mul(0.28)), 1);
@@ -915,13 +1001,15 @@ runScene(async ({ THREE, renderer, inputs }) => {
       m.opacityNode = lines.add(churn).mul(float(1).sub(back).pow(1.2)).mul(smoothstep(0, 0.05, back)).mul(varying(alpha)).mul(0.8).mul(shown(0.3));
       const strip = new THREE.InstancedBufferGeometry();
       strip.copy(new THREE.PlaneGeometry(1, 1, 1, 16));               // in pieces, to bend
-      add(instanced(strip, N, [["bp", 4, bp]]), m, 1);
+      add(instanced(strip, N, [["bp", 4, bp]], afloat), m, 1);
     }
   }
 
   // --- the koi of light over the festival: two holograms swimming round above the drum tower ---
   {
     const K = world.koi, FAR = Math.max(...K.parts.map((q) => -q[1]));
+    // where they are ever seen: round the ring they swim, and down to the square their light falls on
+    const aloft = reachBlock(K.c[0] - K.r - 3, K.c[1] - K.r - 3, K.c[0] + K.r + 3, K.c[1] + K.r + 3, 0, K.z + 3, 6);
     // The fish comes laid out straight (blender/city.py, holo_koi): out from the ring, back from the nose, up.
     // Here it is bent round the ring, nose first, once round in 32 s, and a wave runs down it to the tail.
     const place = (v, nose) => {
@@ -935,14 +1023,14 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const what = attribute("col", "vec4").r;                        // body 0, patch 1, eye 2
     const light = mix(attribute("kb", "vec3"), attribute("kp", "vec3").mul(1.3), step(0.5, what)).mul(normalLocal.z.mul(0.12).add(0.88));
     const lines = sin(positionWorld.y.mul(14).sub(uT.mul(2.5))).mul(0.09).add(0.91);     // the projectors' lines climbing through it
-    m.colorNode = graded(mix(varying(light).mul(lines), vec3(0.01, 0.012, 0.02), step(1.5, varying(what))));
+    m.colorNode = mix(varying(light).mul(lines), vec3(0.01, 0.012, 0.02), step(1.5, varying(what)));
     m.opacityNode = shown(1).mul(0.92);
     add(instanced(boxes(K.parts.map(([x, y, z, sx, sy, sz, kind]) => ({ c: [x, y, z], s: [sx, sy, sz], col: [kind, 0, 0] }))), K.fish.length,
-      [["ka", 1, K.fish.map((f) => f.a)], ["kb", 3, K.fish.flatMap((f) => f.body)], ["kp", 3, K.fish.flatMap((f) => f.patch)]]), m, 2);
+      [["ka", 1, K.fish.map((f) => f.a)], ["kb", 3, K.fish.flatMap((f) => f.body)], ["kp", 3, K.fish.flatMap((f) => f.patch)]], aloft), m, 2);
 
     // its glow in the wet air, and its light on the square below, each at three places down its length
     const spots = K.fish.flatMap((f) => [0.12, 0.45, 0.8].map((t) => [f.a, -t * FAR, ...f.body]));
-    const marks = () => instanced(card(), spots.length, [["ks", 2, spots.flatMap((q) => q.slice(0, 2))], ["kc", 3, spots.flatMap((q) => q.slice(2))]]);
+    const marks = () => instanced(card(), spots.length, [["ks", 2, spots.flatMap((q) => q.slice(0, 2))], ["kc", 3, spots.flatMap((q) => q.slice(2))]], aloft);
     const spot = attribute("ks", "vec2"), tint = attribute("kc", "vec3");
     const at = place(vec3(0, spot.y, 0), spot.x.add(round));
     add(marks(), glowing(at, 9, tint.mul(0.45), 0.5), 3);
@@ -955,11 +1043,13 @@ runScene(async ({ THREE, renderer, inputs }) => {
   // swings a little further than its string does.
   {
     const la = [], lb = [], lq = [], lc = [], wa = [], wb = [], wq = [];
+    const lw = [], ww = [];      // and for each lantern and each length of string, where on the screen it is ever seen (`reach`)
     for (const [ax, ay, az, bx, by, bz, sag, n, r, g, b, size] of world.strings) {
       const own = rnd() * TAU;
+      const hangs = reach([[ax, ay, az], [bx, by, bz], [ax, ay, az - sag - 2 * size], [bx, by, bz - sag - 2 * size]], sag + 7 * size);      // as far as it swings, and its lanterns glow
       for (let i = 0; i < n; i++) {
-        wa.push(ax, ay, az), wb.push(bx, by, bz), wq.push(i / n, (i + 1) / n, sag, own);                       // a length of the string
-        if (i) la.push(ax, ay, az), lb.push(bx, by, bz), lq.push(i / n, sag, size, own), lc.push(r, g, b);     // and the lantern at its start
+        wa.push(ax, ay, az), wb.push(bx, by, bz), wq.push(i / n, (i + 1) / n, sag, own), ww.push(hangs);                       // a length of the string
+        if (i) la.push(ax, ay, az), lb.push(bx, by, bz), lq.push(i / n, sag, size, own), lc.push(r, g, b), lw.push(hangs);     // and the lantern at its start
       }
     }
     // where the point `f` of the way along a string is just now, and how far the string has swung
@@ -983,7 +1073,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
       m.positionNode = mix(v0, v1, positionLocal.y.add(0.5)).add(vec3(vec2(run.y.negate(), run.x).mul(positionLocal.x.mul(0.07)), 0));
       m.colorNode = vec3(0.012, 0.012, 0.015);
       m.opacityNode = shown(0.5);
-      add(instanced(card(), wq.length / 4, [["wa", 3, wa], ["wb", 3, wb], ["wq", 4, wq]]), m, 2);
+      add(instanced(card(), wq.length / 4, [["wa", 3, wa], ["wb", 3, wb], ["wq", 4, wq]], ww), m, 2);
     }
 
     // the lanterns: paper round a light, turned on a lathe as the bake's are (blender/look.py, LANTERN), hung from the top
@@ -1005,29 +1095,31 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const m = new THREE.MeshBasicNodeMaterial({ transparent: true, alphaTest: 0.05, side: THREE.DoubleSide });
     m.positionNode = viewOf(hung.at.add(positionLocal.mul(q.z)).add(further(positionLocal.z)));
     const belly = varying(sin(positionLocal.z.div(-1.8).mul(Math.PI)));                                     // brightest round the middle, where the light is
-    m.colorNode = graded(paper.mul(belly.mul(0.5).add(0.8)));
+    m.colorNode = paper.mul(belly.mul(0.5).add(0.8));
     m.opacityNode = shown(0.5);
-    add(instanced(g, lq.length / 4, [["la", 3, la], ["lb", 3, lb], ["lq", 4, lq], ["lc", 3, lc]]), m, 2);
+    add(instanced(g, lq.length / 4, [["la", 3, la], ["lb", 3, lb], ["lq", 4, lq], ["lc", 3, lc]], lw), m, 2);
     // And its glow in the wet air, as through a diffusion filter: a wide faint one, and a close bright one at its
     // middle. Less of it than the neon has (the bake gives the signs theirs), for a paper lantern is the dimmer light.
     const middle = hung.at.add(vec3(0, 0, q.z.mul(-0.9))).add(further(float(-0.9)));
-    add(instanced(card(), lq.length / 4, [["la", 3, la], ["lb", 3, lb], ["lq", 4, lq], ["lc", 3, lc]]), glowing(middle, q.z.mul(15), paper.mul(0.13), 0.6, 1, [15 / 6, paper.mul(0.42)]), 3);
+    add(instanced(card(), lq.length / 4, [["la", 3, la], ["lb", 3, lb], ["lq", 4, lq], ["lc", 3, lc]], lw), glowing(middle, q.z.mul(15), paper.mul(0.13), 0.6, 1, [15 / 6, paper.mul(0.42)]), 3);
   }
 
   // --- the shrine garden: fireflies over the gravel and the pond, and petals coming down off the blossom ---
   {
     const [x0, y0, x1, y1] = world.garden.r, FLIES = 70;
-    const fa = [], fb = [], pa = [], pb = [];
+    const fa = [], fb = [], pa = [], pb = [], pw = [];
     for (let i = 0; i < FLIES; i++) fa.push(x0 + 3 + (x1 - x0 - 6) * rnd(), y0 + 3 + (y1 - y0 - 6) * rnd(), 0.5 + 2.2 * rnd()), fb.push(rnd(), rnd(), rnd());
-    for (const [x, y, s] of world.garden.blossoms)
-      for (let i = 0; i < 6; i++) pa.push(x + (rnd() - 0.5) * 3 * s, y + (rnd() - 0.5) * 3 * s, (2.6 + 1.4 * rnd()) * s), pb.push(rnd(), rnd(), rnd());
+    for (const [x, y, s] of world.garden.blossoms) {
+      const falls = reachBlock(x - 1.5 * s, y - 1.5 * s - 0.9, x + 1.5 * s + 1.6, y + 1.5 * s, 0, 4 * s, 1);      // as far as its petals come down the wind
+      for (let i = 0; i < 6; i++) pa.push(x + (rnd() - 0.5) * 3 * s, y + (rnd() - 0.5) * 3 * s, (2.6 + 1.4 * rnd()) * s), pb.push(rnd(), rnd(), rnd()), pw.push(falls);
+    }
     {
       // each wanders about its own spot, once round in 10 to 25 s, and glows and goes dark every 3 to 5
       const home = attribute("fa", "vec3"), own = attribute("fb", "vec3");
       const slow = uTW.mul(floor(own.x.mul(60).add(40)).mul(TAU / LOOP));
       const at = home.add(vec3(sin(slow.add(own.y.mul(40))).mul(2.2), sin(slow.mul(2).add(own.z.mul(40))).mul(1.6), sin(slow.mul(3).add(own.x.mul(40))).mul(0.5)));
       const lit = sin(uTW.mul(floor(own.y.mul(100).add(200)).mul(TAU / LOOP)).add(own.z.mul(40))).mul(0.5).add(0.5).pow(4);
-      add(instanced(card(), FLIES, [["fa", 3, fa], ["fb", 3, fb]]), glowing(at, 0.7, vec3(0.75, 1, 0.3), lit.mul(0.9), 0.6), 3);
+      add(instanced(card(), FLIES, [["fa", 3, fa], ["fb", 3, fb]], reachBlock(x0, y0, x1, y1, 0, 3.5, 3)), glowing(at, 0.7, vec3(0.75, 1, 0.3), lit.mul(0.9), 0.6), 3);
     }
     {
       // a petal lets go, comes down in 9 to 15 s, a little down the wind and fluttering, and another lets go
@@ -1037,9 +1129,9 @@ runScene(async ({ THREE, renderer, inputs }) => {
       const at = vec3(from.xy.add(vec2(1.6, -0.9).mul(fall)).add(vec2(flutter, flutter.mul(0.6)).mul(0.25)), from.z.mul(float(1).sub(fall)).add(0.12));
       const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
       m.positionNode = viewOf(at).add(vec3(positionLocal.xy.mul(vec2(0.2, 0.13)), 0.3));
-      m.colorNode = graded(vec3(0.95, 0.62, 0.72).mul(lightAt(positionWorld.x, positionWorld.y).mul(2.4).add(0.2)));
+      m.colorNode = vec3(0.95, 0.62, 0.72).mul(lightAt(positionWorld.x, positionWorld.y).mul(2.4).add(0.2));
       m.opacityNode = varying(smoothstep(0, 0.08, fall).mul(float(1).sub(smoothstep(0.9, 1, fall))).mul(0.9)).mul(shown(0.5));
-      add(instanced(card(), pb.length / 3, [["pa", 3, pa], ["pb", 3, pb]]), m, 3);
+      add(instanced(card(), pb.length / 3, [["pa", 3, pa], ["pb", 3, pb]], pw), m, 3);
     }
   }
 
@@ -1048,7 +1140,7 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const at = [], ph = [];
     for (const b of world.beacons) at.push(...b), ph.push(rnd());
     const pulse = sin(uT.mul(2.1).add(attribute("ph", "float").mul(TAU))).mul(0.5).add(0.5).pow(3).mul(0.75).add(0.25);
-    add(instanced(card(), ph.length, [["at", 3, at], ["ph", 1, ph]]), glowing(attribute("at", "vec3"), 3.4, vec3(1, 0.12, 0.08), pulse), 3);
+    add(instanced(card(), ph.length, [["at", 3, at], ["ph", 1, ph]], world.beacons.map((b) => reach([b], 2))), glowing(attribute("at", "vec3"), 3.4, vec3(1, 0.12, 0.08), pulse), 3);
 
     const from = [], seed = [];
     for (const v of world.vents) for (let k = 0; k < 3; k++) from.push(...v), seed.push(rnd(), k / 3);
@@ -1057,9 +1149,10 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const drift = sin(sd.x.mul(40).add(age.mul(5))).mul(age).mul(0.8);
     const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
     m.positionNode = viewOf(attribute("vent", "vec3").add(vec3(0, 0, age.mul(7.5)))).add(vec3(positionLocal.xy.mul(age.mul(4).add(1.2)), 1)).add(vec3(drift, 0, 0));
-    m.colorNode = graded(vec3(0.72, 0.7, 0.86).mul(lightAt(positionWorld.x, positionWorld.y).mul(2.2).add(0.22)));     // steam shows by the light under it
+    m.colorNode = vec3(0.72, 0.7, 0.86).mul(lightAt(positionWorld.x, positionWorld.y).mul(2.2).add(0.22));     // steam shows by the light under it
     m.opacityNode = float(1).sub(smoothstep(0, 1, length(uv().sub(0.5)).mul(2))).mul(varying(smoothstep(0, 0.15, age).mul(float(1).sub(age).pow(2)).mul(0.3))).mul(shown(1.2));
-    add(instanced(card(), seed.length / 2, [["vent", 3, from], ["seed", 2, seed]]), m, 4);      // not "from": the shader language keeps that word, and a shader that uses it is thrown out whole
+    // (not "from": the shader language keeps that word, and a shader that uses it is thrown out whole)
+    add(instanced(card(), seed.length / 2, [["vent", 3, from], ["seed", 2, seed]], world.vents.flatMap((v) => Array(3).fill(reach([v, [v[0], v[1], v[2] + 7.5]], 4)))), m, 4);
 
     // And the air conditioners that are running tonight, about one in three, breathe out. Warm air into the wet makes
     // a wisp: thinner than a vent's steam, leaning down the wind, and soon gone.
@@ -1070,9 +1163,9 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const sway = sin(od.x.mul(40).add(breath.mul(6))).mul(breath).mul(0.25);
     const w = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
     w.positionNode = viewOf(attribute("out", "vec3").add(vec3(breath.mul(1.1), breath.mul(-0.6), breath.mul(3)))).add(vec3(positionLocal.xy.mul(breath.mul(2.4).add(0.9)), 1)).add(vec3(sway, 0, 0));
-    w.colorNode = graded(vec3(0.78, 0.8, 0.92).mul(lightAt(positionWorld.x, positionWorld.y).mul(2.6).add(0.5)));
+    w.colorNode = vec3(0.78, 0.8, 0.92).mul(lightAt(positionWorld.x, positionWorld.y).mul(2.6).add(0.5));
     w.opacityNode = float(1).sub(smoothstep(0, 1, length(uv().sub(0.5)).mul(2))).mul(varying(smoothstep(0, 0.2, breath).mul(float(1).sub(breath).pow(2)).mul(0.6))).mul(shown(1.2));
-    add(instanced(card(), own.length / 2, [["out", 3, out], ["own", 2, own]]), w, 4);
+    add(instanced(card(), own.length / 2, [["out", 3, out], ["own", 2, own]], world.aircons.flatMap((v) => Array(2).fill(reach([v, [v[0] + 1.1, v[1] - 0.6, v[2] + 3]], 2.5)))), w, 4);
   }
 
   // --- the big screens: boards of lamps that scroll characters -------------------------------
@@ -1091,7 +1184,8 @@ runScene(async ({ THREE, renderer, inputs }) => {
     const m = new THREE.MeshBasicNodeMaterial({ transparent: true, alphaTest: 0.05 });
     m.colorNode = board(uv(), attribute("size", "vec2"), attribute("which", "float"));
     m.opacityNode = shown(0.6);
-    add(g, m, 2);
+    const xs = P.filter((v, i) => i % 3 === 0), ys = P.filter((v, i) => i % 3 === 1);
+    add(g, m, 2, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
   }
 
   // --- the clocks ------------------------------------------------------------------------------
@@ -1102,46 +1196,78 @@ runScene(async ({ THREE, renderer, inputs }) => {
   const dip = (f, at, wide) => { const x = (f - at) / wide; return Math.abs(x) < 1 ? Math.cos(x * Math.PI / 2) ** 2 : 0; };
   const BREATH = [181, 233, 149, 127];   // whole turns in LOOP seconds
   const SLOT = 1.6;                      // one buzz may start in each; 640 of them make a LOOP
-  let ts = 0, tw = worldNow(), locked = inputs.locked ? 1 : 0, width = 16, height = 9;
+  let ts = 0, tw = worldNow(), locked = inputs.locked ? 1 : 0;
   let then = null, napping = false, settled = false;
 
-  const layout = () => {
-    const aspect = width / height;
-    const x0 = side ? 0 : -W2;
-    const seeW = Math.min(W2, HM * aspect), seeH = Math.min(HM, W2 / aspect);
-    // with a neighbour, hold on to the edge the two halves share; alone, sit in the middle of the half
-    const left = alone() ? x0 + (W2 - seeW) / 2 : side ? 0 : -seeW;
-    camera.left = left, camera.right = left + seeW, camera.top = seeH / 2, camera.bottom = -seeH / 2;
-    camera.updateProjectionMatrix();
-    for (const sh of sheets) sh.mesh.visible = sh.side === side;
-    uX0.value = x0;
-  };
-  const reside = () => {
-    const next = pickSide();
-    if (next !== side) {
-      side = next;
-      for (const k in KINDS) {
-        const img = decode(fileOf(k));
-        tex[k].image = { data: img.data, width: img.width, height: img.height };
-        uploadOnce(tex[k]).needsUpdate = true;
-      }
+  // --- the window on the town ----------------------------------------------------------------------
+  // the bake's pictures of these halves of the town, in place of those there were (which may be of another size)
+  const load = (halves) => {
+    for (const k in KINDS) {
+      const t = tex[k];
+      t.dispose();
+      t.image = pictureOf(k, halves);
+      t.onUpdate = null;
+      uploadOnce(t).needsUpdate = true;
     }
-    layout();
+    loaded = halves, uX0.value = halves === "r" ? 0 : -W2, uSpan.value = halves.length * W2;
   };
-  inputs.onChange((what) => { if (what === "settings") reside(); });
-  backdrop.addEventListener?.("displaychange", reside);
+  // Have what is in sight and nothing else: of the bake the halves of the town that are, and of what lives in the
+  // town the things that show. A half that has gone out of sight is kept `spare` seconds more, for the window may
+  // be on its way back.
+  const EDGES = ["l", "b", "w", "h"];
+  let panning = false, spare = 0;
+  const furnish = () => {
+    const see = sight(), halves = halvesIn(see);
+    if ([...halves].some((half) => !loaded.includes(half))) load(halves);
+    spare = loaded === halves ? 0 : 3;
+    for (const mesh of scene.children) {
+      const u = mesh.userData, within = u.within;
+      if (mesh.geometry.userData.sift) u.seen = sift(mesh.geometry, see) > 0;
+      else if (within) u.seen = within[0] < see[2] && within[2] > see[0] && within[1] < see[3] && within[3] > see[1];
+      else continue;
+      show(mesh);
+    }
+  };
+  // the camera on the window, and the rain over it: the squares of the town that have a drop in sight
+  const look = () => {
+    camera.left = view.l, camera.right = view.l + view.w, camera.bottom = view.b, camera.top = view.b + view.h;
+    camera.updateProjectionMatrix();
+    for (const { geometry, userData: { rain } } of showers) {
+      const c0 = Math.floor((view.l - rain.right) / rain.CELL), c1 = Math.floor((view.l + view.w + rain.left) / rain.CELL);
+      const r0 = Math.floor((view.b - rain.above) / rain.CELL), r1 = Math.floor(Math.min(HM / 2, view.b + view.h + rain.below) / rain.CELL);
+      rain.cells.value.set(c0, r0, c1 - c0 + 1);
+      geometry.instanceCount = (c1 - c0 + 1) * (r1 - r0 + 1);
+    }
+  };
+  // The window is to be elsewhere. It is there at once when the display is another (its size, its neighbours), and
+  // eased there when its user moves it: but not under Reduce Motion, which has no camera moves.
+  const aim = (atOnce) => {
+    Object.assign(goal, framed());
+    if (atOnce || inputs.reducedMotion) Object.assign(view, goal);
+    panning = EDGES.some((k) => view[k] !== goal[k]);
+    furnish(), look();
+  };
+  inputs.onChange((what) => { if (what === "settings") aim(false); });
+  backdrop.addEventListener?.("displaychange", () => aim(true));
+  aim(true);
 
   return {
     resize(w, h) {
       if (w < 1 || h < 1) return;
       width = w, height = h;
-      layout();
+      aim(true);
     },
     frame(dt, time) {
       // after a rest the kit hands on the last drawn frame's dt, not the time gone by: the scene's clock has that
       if (napping && then !== null) dt = Math.min(0.2, Math.max(0, time - then));
       then = time;
       const ease = (k) => Math.min(1, dt * k);
+      if (panning) {
+        let off = 0;
+        for (const k of EDGES) view[k] += (goal[k] - view[k]) * ease(8), off = Math.max(off, Math.abs(goal[k] - view[k]));
+        if (off < 0.01) Object.assign(view, goal), panning = false, furnish();      // within a quarter of a pixel
+        look();
+      } else if (spare > 0 && (spare -= dt) <= 0) load(halvesIn(sight()));
       const calm = inputs.reducedMotion ? 0.1 : 1;
       ts += dt * calm;
       uT.value = clock(ts);
@@ -1161,21 +1287,25 @@ runScene(async ({ THREE, renderer, inputs }) => {
         b.who.value.set(who === 0 ? 1 : 0, who === 1 ? 1 : 0, who === 2 ? 1 : 0, who === 3 ? 1 : 0);
       });
 
-      const traffic = inputs.setting("traffic"), light = inputs.dark ? 0 : 1, lock = inputs.locked ? 1 : 0;
+      const traffic = inputs.setting("traffic"), lock = inputs.locked ? 1 : 0, mist = mistNow();
       uTraffic.value += (traffic - uTraffic.value) * ease(2);
-      uLight.value += (light - uLight.value) * ease(2);
+      uMist.value += (mist - uMist.value) * ease(2);
       uStill.value += ((calm < 1 ? 1 : 0) - uStill.value) * ease(2);
-      // the Lock Screen's clock and login are white: the town dims behind them, more so before dawn
+      // the Lock Screen's clock and login are white: the town dims behind them
       locked += (lock - locked) * ease(2);
-      uGain.value = 1 - locked * (0.3 + 0.2 * uLight.value);
+      uGain.value = 1 - locked * 0.3;
       // Low Power does without a sheet of the rain and whatever shows in the puddles. Reduce Motion, once it has
       // stopped the rain, does without drawing it, and when nothing else is changing either it rests (below).
       const low = !!inputs.lowPower, still = calm < 1 && uStill.value > 0.995, near = (a, b) => Math.abs(a - b) < 0.002;
       dress(still ? 0 : low ? 1 : 2, !low);
-      settled = still && near(uTraffic.value, traffic) && near(uLight.value, light) && near(locked, lock);
+      settled = still && !panning && spare <= 0 && near(uTraffic.value, traffic) && near(uMist.value, mist) && near(locked, lock);
       renderer.render(scene, camera);
     },
-    // Everything crawls at a tenth of its pace under Reduce Motion: one frame in three shows it as well as all three
-    rest() { return (napping = settled) ? 0.066 : 0; },
+    // Everything crawls at a tenth of its pace under Reduce Motion: one frame in three shows it as well as all three.
+    // And a desktop wholly under windows shows it to nobody: two frames a second keep the town's place till it is seen.
+    rest() {
+      const unseen = !panning && spare <= 0 && inputs.presentation === "desktop" && (backdrop.desktop?.covered ?? 0) >= 0.99;
+      return (napping = settled || unseen) ? (unseen ? 0.5 : 0.066) : 0;
+    },
   };
 }, { canvasOutput: (rgb) => rgb.mul(uGain) });
