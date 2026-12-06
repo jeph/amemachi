@@ -55,7 +55,7 @@ The town is too heavy to draw live, so most of it is a picture rendered once in 
 
 ## Rebuilding
 
-You need Blender 5.3, [uv](https://docs.astral.sh/uv/), Node 22 and Backdrop's scene kit. The kit is Backdrop's own and is not in this repository: put it in a folder called `backdrop-scene` beside these and run `npm ci` in it.
+You need a Mac (the signs are set in macOS's own Japanese fonts), Blender 5.3, [uv](https://docs.astral.sh/uv/), Node 22 and Backdrop's scene kit. The kit is Backdrop's own and is not in this repository: put it in a folder called `backdrop-scene` beside these and run `npm ci` in it.
 
 ```sh
 # 1. The town and its renders, into build/ (roughly a quarter of an hour on an M5 Max)
