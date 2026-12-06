@@ -1,0 +1,214 @@
+<!doctype html>
+<!-- Amemachi in a browser: the whole town, both halves edge to edge, to drag about and zoom into.
+     Each half is the live scene, run by the kit's own preview page in a frame (left/preview.html and
+     right/preview.html, which tools/site.mjs lays out beside this page: it is a page of site/, not of web/).
+     A still of the town is there at once and stays underneath; the live halves fade in over it when they
+     draw, and where the browser has no WebGPU the still is the town. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0a14">
+<meta name="description" content="Amemachi: an isometric canal town on a rainy night, playing live in the browser. Drag to look around; scroll or pinch to zoom.">
+<link rel="canonical" href="https://jeph.io/amemachi/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<title>Amemachi</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0a14; overflow: hidden; overscroll-behavior: none; }
+  #stage { position: fixed; inset: 0; overflow: hidden; outline: none; cursor: grab; touch-action: none;
+           user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  #stage.held { cursor: grabbing; }
+  #town { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+  #town img, #town iframe { position: absolute; top: 0; display: block; border: 0; pointer-events: none; }
+  #town img { left: 0; width: 100%; height: 100%; }
+  #town iframe { opacity: 0; transition: opacity 600ms ease; }
+  #town iframe.live { opacity: 1; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; transition: opacity 500ms ease, visibility 500ms ease; }
+  #loading.done { opacity: 0; visibility: hidden; }
+  .mark { width: 32px; height: 32px; border: 2px solid rgba(255, 255, 255, 0.22); border-top-color: rgba(255, 255, 255, 0.92); border-radius: 50%;
+          animation: spin 900ms linear infinite; }
+  #note { position: fixed; left: 0; right: 0; bottom: max(14px, env(safe-area-inset-bottom)); margin: 0; padding: 0 16px; text-align: center; pointer-events: none;
+          color: rgba(255, 255, 255, 0.82); font: 12px/1.5 Menlo, "DejaVu Sans Mono", Consolas, ui-monospace, monospace; text-shadow: 0 1px 3px black; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    #town iframe { transition: none; }
+    .mark { animation-duration: 1800ms; }
+  }
+</style>
+</head>
+<body>
+<main id="stage" tabindex="0" aria-label="Amemachi, a canal town on a rainy night. Drag to look around; scroll or pinch to zoom.">
+  <h1 class="sr-only">Amemachi</h1>
+  <div id="town"><img src="poster.avif" alt="" width="2560" height="720" fetchpriority="high" decoding="async" draggable="false"></div>
+  <div id="loading" role="status" aria-live="polite"><span class="mark" aria-hidden="true"></span><span class="sr-only">Loading the town</span></div>
+  <p id="note" role="status" hidden></p>
+</main>
+<script type="module">
+const stage = document.getElementById("stage"), town = document.getElementById("town"), loading = document.getElementById("loading");
+const SHAPE = 32 / 9;                      // the town: two 16:9 halves side by side
+const ROWS = [720, 1080, 1440, 2160];      // the rows of pixels a half may be drawn with; the picture has no more than the last
+const SOFTEST = 2.5;                       // and how far past those it may be enlarged, which is as far in as zooming goes
+const RATE = 30;                           // frames a second: what the town was made to play at
+
+// --- where the window looks ---------------------------------------------------------------------
+// `zoom` is 1 when the town just fills the window; (cx, cy) is the point of the town at the window's
+// middle, each 0 to 1. It opens on the middle of the town.
+let zoom = 1, cx = 0.5, cy = 0.5;
+let rows = 0, most = Math.min(screen.width, screen.height) < 600 ? 1440 : 2160;      // a phone starts a size down
+const fills = () => Math.max(innerHeight, innerWidth / SHAPE);                        // the town's height, in CSS pixels, at zoom 1
+const whole = () => Math.min(innerHeight, innerWidth / SHAPE) / fills();              // the zoom that shows all of it
+const closest = () => Math.max(1.5, SOFTEST * ROWS.at(-1) / devicePixelRatio / fills());
+const size = () => { const h = fills() * zoom; return [h * SHAPE, h]; };
+const within = (v, low, high) => Math.min(high, Math.max(low, v));
+// The window stays on the town; where the town is the smaller, it sits in the middle.
+const held = (c, seen) => seen >= 1 ? 0.5 : within(c, seen / 2, 1 - seen / 2);
+
+const halves = ["left", "right"].map((side) => ({ side, frame: null, live: false, idle: false, since: 0 }));
+let due = 0;
+function place() {
+  cancelAnimationFrame(due);
+  due = requestAnimationFrame(() => {
+    zoom = within(zoom, whole(), closest());
+    const [w, h] = size();
+    cx = held(cx, innerWidth / w), cy = held(cy, innerHeight / h);
+    const left = innerWidth / 2 - cx * w, top = innerHeight / 2 - cy * h;
+    town.style.transform = `translate3d(${left}px, ${top}px, 0) scale(${h / town.offsetHeight})`;
+    // A half that is out of the window draws nothing (once it has shown that it can).
+    halves.forEach((half, i) => {
+      const idle = half.live && (left + (i + 1) * w / 2 <= 0 || left + i * w / 2 >= innerWidth);
+      if (half.idle && !idle) half.since = performance.now();
+      half.idle = idle;
+    });
+  });
+}
+// Each half is drawn with as many rows of pixels as it has on the screen, to the next size up, and laid out at that
+// size: the window's zoom is then only a scaling of it, which costs nothing while a zoom is going on. The frames
+// are a whole number of CSS pixels and exactly 16:9, or the scene would crop a sliver off its half.
+function fit() {
+  const want = fills() * zoom * devicePixelRatio * 0.9;
+  const next = Math.min(most, ROWS.find((r) => r >= want) ?? ROWS.at(-1));
+  if (next !== rows) {
+    rows = next;
+    const unit = Math.max(1, Math.round(rows / devicePixelRatio / 9));
+    town.style.width = `${unit * 32}px`, town.style.height = `${unit * 9}px`;
+    halves.forEach(({ frame }, i) => { if (frame) frame.style.cssText = `left:${i * unit * 16}px;width:${unit * 16}px;height:${unit * 9}px`; });
+    // a frame that changes size is blank until it is drawn again: so each draws at once, in the same turn of the display
+    for (const half of halves) half.since = performance.now(), half.hurry = true;
+  }
+  place();
+}
+let settling = 0;
+const settle = () => { clearTimeout(settling); settling = setTimeout(fit, 200); };
+
+const slide = (dx, dy) => { const [w, h] = size(); cx -= dx / w, cy -= dy / h; place(); };
+// Zooming keeps the point of the town under (x, y) where it is.
+function zoomAt(x, y, by) {
+  let [w, h] = size();
+  const px = cx + (x - innerWidth / 2) / w, py = cy + (y - innerHeight / 2) / h;
+  zoom = within(zoom * by, whole(), closest());
+  [w, h] = size();
+  cx = px - (x - innerWidth / 2) / w, cy = py - (y - innerHeight / 2) / h;
+  place(), settle();
+}
+
+// --- the mouse, fingers and keys -------------------------------------------------------------------
+// One pointer drags the town; two pinch it, about the point between them.
+const fingers = new Map();
+stage.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  stage.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, [e.clientX, e.clientY]);
+  stage.classList.add("held");
+});
+stage.addEventListener("pointermove", (e) => {
+  const was = fingers.get(e.pointerId);
+  if (!was) return;
+  const now = [e.clientX, e.clientY];
+  fingers.set(e.pointerId, now);
+  if (fingers.size === 1) return slide(now[0] - was[0], now[1] - was[1]);
+  if (fingers.size !== 2) return;
+  const [other] = [...fingers].filter(([id]) => id !== e.pointerId).map(([, at]) => at);
+  const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]), between = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const from = between(was, other), to = between(now, other);
+  slide(to[0] - from[0], to[1] - from[1]);
+  if (apart(was, other) > 0) zoomAt(to[0], to[1], apart(now, other) / apart(was, other));
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) stage.addEventListener(type, (e) => {
+  fingers.delete(e.pointerId);
+  if (!fingers.size) stage.classList.remove("held");
+});
+// The wheel zooms, about the pointer. A trackpad's pinch comes as a wheel with Control held, in finer steps.
+stage.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const lines = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
+  zoomAt(e.clientX, e.clientY, Math.exp(-within(e.deltaY * lines, -200, 200) * (e.ctrlKey ? 0.01 : 0.0018)));
+}, { passive: false });
+for (const type of ["gesturestart", "gesturechange"]) addEventListener(type, (e) => e.preventDefault());      // Safari's own pinch, which would zoom the page
+stage.addEventListener("keydown", (e) => {
+  const step = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+  if (step) slide(step[0] * innerWidth / 8, step[1] * innerHeight / 8);
+  else if (e.key === "+" || e.key === "=") zoomAt(innerWidth / 2, innerHeight / 2, 1.25);
+  else if (e.key === "-" || e.key === "_") zoomAt(innerWidth / 2, innerHeight / 2, 0.8);
+  else if (e.key === "0") zoom = 1, cx = cy = 0.5, fit();
+  else return;
+  e.preventDefault();
+});
+addEventListener("resize", () => { place(), settle(); });
+fit();
+stage.focus({ preventScroll: true });
+
+// --- the live town -----------------------------------------------------------------------------------
+const note = (text) => { const p = document.getElementById("note"); p.textContent = text, p.hidden = false; loading.classList.add("done"); };
+// The kit's page asks the browser for a frame every time the display refreshes. Here its asking goes through this:
+// whatever of the page has asked gets its frame together, RATE times a second, and not at all while its half is
+// out of the window. (The kit looks the function up afresh for every frame, so it may be put in at any time.)
+function pace(half) {
+  const w = half.frame.contentWindow;
+  if (w.paced || !w.location.pathname.endsWith("preview.html")) return;
+  w.paced = true;
+  const ask = w.requestAnimationFrame.bind(w);
+  let waiting = [], asked = false, drawn = -Infinity;
+  const turn = (now) => {
+    if (half.idle || (!half.hurry && now - drawn < 1000 / RATE - 4)) return void ask(turn);
+    drawn = now, asked = false, half.hurry = false;
+    for (const fn of waiting.splice(0)) fn(now);
+  };
+  w.requestAnimationFrame = (fn) => { waiting.push(fn); if (!asked) asked = true, ask(turn); return 0; };
+}
+function start() {
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  for (const half of halves) {
+    const f = half.frame = document.createElement("iframe");
+    f.title = `The ${half.side} half of the town`, f.tabIndex = -1;
+    f.addEventListener("load", () => pace(half));
+    f.src = `${half.side}/preview.html?${new URLSearchParams({ ui: "0", appearance: "dark", "set.screen": half.side === "left" ? "Left" : "Right", ...(still && { reducedMotion: "1" }) })}`;
+    town.append(f);
+  }
+  rows = 0, fit();
+  // A half is live once its page counts frames drawn; a page that says anything instead has failed.
+  let slow = 0;
+  const watch = setInterval(() => {
+    const rates = [];
+    for (const half of halves) {
+      const doc = half.frame.contentDocument;
+      if (doc?.getElementById("note")?.textContent.trim()) {
+        clearInterval(watch);
+        for (const h of halves) h.frame.remove();
+        return note("The live town could not start in this browser. This is a still of it.");
+      }
+      const rate = Number(/^(\d+) frames\/s/.exec(doc?.getElementById("stats")?.textContent ?? "")?.[1] ?? 0);
+      if (rate > 0 && !half.live) half.live = true, half.since = performance.now(), half.frame.classList.add("live"), place();
+      if (half.live && !half.idle && !document.hidden && performance.now() - half.since > 4000) rates.push(rate);
+    }
+    if (halves.every((half) => half.live)) loading.classList.add("done");
+    // Where it cannot keep up, the halves are drawn a size smaller, and stay there.
+    slow = rates.length && Math.min(...rates) < RATE * 0.72 ? slow + 1 : 0;
+    if (slow >= 4 && rows > ROWS[0]) slow = 0, most = ROWS[ROWS.indexOf(rows) - 1], fit();
+  }, 1000);
+}
+if (!navigator.gpu) note("This browser has no WebGPU, which the live town needs. This is a still of it.");
+else requestAnimationFrame(() => requestAnimationFrame(start));      // the still gets its paint first
+</script>
+</body>
+</html>

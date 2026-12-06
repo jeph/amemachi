@@ -10,7 +10,7 @@ A live wallpaper for two monitors: one continuous isometric canal town on a rain
 |---|---|
 | [![The left half](docs/left.jpg)](docs/left.jpg) | [![The right half](docs/right.jpg)](docs/right.jpg) |
 
-A hosted preview is on its way; the link will go here.
+**See it live at [jeph.io/amemachi](https://jeph.io/amemachi/):** drag to look around, scroll or pinch to zoom.
 
 ## What moves
 
@@ -37,11 +37,11 @@ It dims behind the Lock Screen's clock, holds nearly still under Reduce Motion, 
 
 **As plain wallpapers:** `wallpapers/left.png` and `wallpapers/right.png` are 3840 × 2160 stills of the same town.
 
-**In a browser:** serve this folder and open `preview.html`, which plays both halves edge to edge. It needs a browser with WebGPU (Chrome, Edge or Safari 26).
+**In a browser:** [jeph.io/amemachi](https://jeph.io/amemachi/) plays the whole town, both halves edge to edge. Drag to look around; scroll or pinch to zoom. It needs a browser with WebGPU (Chrome, Edge or Safari 26); without it the page shows a still of the town instead. To run the same page from this folder:
 
 ```sh
-npx --yes http-server -c-1 -p 8765 .
-# then open http://localhost:8765/preview.html
+node tools/site.mjs                        # lays the page out in site/
+npx --yes http-server -c-1 -p 8765 site    # then open http://localhost:8765/
 ```
 
 ## How it is made
@@ -66,9 +66,12 @@ uv run tools/post.py
 
 # 3. The scene itself, into scene/package
 node backdrop-scene/build.mjs scene
+
+# 4. The web page, into site/
+node tools/site.mjs
 ```
 
-After a change to `scene/src/main.js` alone, only step 3 is needed. The renders in `build/` are over half a gigabyte and are not kept here; steps 1 and 2 make them again.
+After a change to `scene/src/main.js` alone, only steps 3 and 4 are needed. The renders in `build/` are over half a gigabyte and are not kept here; steps 1 and 2 make them again. Nor is `site/`, which step 4 makes from `web/` and `scene/`: each half of the town gets a copy of the scene that loads only its own pictures, with the code minified.
 
 ## What is where
 
@@ -76,10 +79,10 @@ After a change to `scene/src/main.js` alone, only step 3 is needed. The renders 
 |---|---|
 | `amemachi.blend` | The Blender file the town is built in |
 | `blender/` | The scripts that build the town and render it |
-| `tools/` | The script that turns the renders into the scene's pictures |
+| `tools/` | The scripts that turn the renders into the scene's pictures, and the scene into a web page |
 | `scene/src/` | The live scene's source and the town's layout |
 | `scene/package/` | The built scene, as Backdrop takes it |
 | `scene/preview.html` | The kit's preview of one half, with every setting |
-| `preview.html` | Both halves side by side in a browser |
+| `web/` | The web page: the whole town, to drag about and zoom into |
 | `wallpapers/` | The two still wallpapers |
 | `docs/` | The pictures on this page |

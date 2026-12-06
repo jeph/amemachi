@@ -10,3 +10,6 @@ __pycache__/
 .DS_Store
 *.zip
 node_modules/
+
+# The town laid out as a web page, by tools/site.mjs
+site/
