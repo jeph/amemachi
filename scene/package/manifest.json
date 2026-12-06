@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "type": "threejs",
+  "runtimeABI": 2,
+  "entry": "scene.js",
+  "assets": [
+    "assets/base_l.jpg",
+    "assets/base_r.jpg",
+    "assets/signs_l.jpg",
+    "assets/signs_r.jpg",
+    "assets/share_l.png",
+    "assets/share_r.png",
+    "assets/depth_l.png",
+    "assets/depth_r.png",
+    "assets/glyphs.png",
+    "assets/screen_l.jpg",
+    "assets/screen_r.jpg",
+    "assets/lamps_l.png",
+    "assets/lamps_r.png",
+    "assets/masks_l.png",
+    "assets/masks_r.png",
+    "assets/waves.png"
+  ],
+  "settings": [
+    { "name": "appearance", "type": "choice", "title": "Appearance", "options": ["Automatic", "Light", "Dark"], "default": "Automatic" },
+    { "name": "screen", "type": "choice", "title": "Half of the Town", "options": ["Automatic", "Left", "Right"], "default": "Automatic",
+      "help": "The town spans two displays. Automatic gives the display on the left the left half; one display alone shows the left." },
+    { "name": "traffic", "type": "number", "title": "Traffic", "minimum": 0, "maximum": 1, "default": 0.6, "ends": ["Quiet", "Busy"] }
+  ]
+}

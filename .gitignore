@@ -1,0 +1,12 @@
+# The bake: over half a gigabyte of renders, made again by blender/final.py
+build/
+
+# Backdrop's scene kit (build.mjs, its runtime, three.js): Backdrop's own, not part of this project
+backdrop-scene/
+
+# Blender's save-before-last, Python's cache, Finder's notes, zipped packages
+*.blend1
+__pycache__/
+.DS_Store
+*.zip
+node_modules/

@@ -1,0 +1,387 @@
+<!doctype html>
+<!-- A Backdrop scene in the browser: build.mjs copies this beside package/. Serve the project folder
+     (npx --yes http-server -c-1 . or python3 -m http.server) and open preview.html in a browser with
+     WebGPU (Chrome, Edge, Safari 26). The scene runs as in Backdrop, with this page standing in for it:
+     your mouse is the pointer and clicks, and resizing the window resizes the scene. The panel has two
+     groups. "Scene settings" is the scene's own: the settings and presets in package/manifest.json, which
+     is what Backdrop's editor shows its user. "Preview only" is this page's fixed set of stand-ins for
+     the Mac (its appearance, the Lock Screen, the pointer, the clock, Reduce Motion, Low Power Mode,
+     the guides and GPU timing): never part of a scene, and the same for every scene. Both change the
+     scene as Backdrop would (live where Backdrop sends an event, so the scene's easing shows; the
+     address keeps them). From the console: preview.set("appearance", "dark"),
+     preview.set("presentation", "locked"), preview.set("set.<name>", value), preview.preset("<name>").
+     Address options: ?appearance=dark  ?presentation=locked  ?set.<name>=<value>  ?pointer=demo
+     ?hour=21.5  ?reducedMotion=1  ?ui=0 (hide the panel)
+     ?audio=demo (a synthetic beat)  ?tilt=demo|<degrees>  ?shake=<s>[,<s>…]  ?lid=<degrees> (a stand-in MacBook's motion sensor;
+     preview.shake() shakes now)
+     ?guides=1 (what macOS draws over the scene: menu bar, Dock and icons, or the Lock Screen's clock and login)
+     ?gpu=1 (GPU time a frame in the panel and the console; Chrome reports it). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backdrop scene preview</title>
+<style>
+  html, body { margin: 0; height: 100%; background: black; overflow: hidden; font: 12px -apple-system, system-ui, sans-serif; }
+  #scene { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  #panel { position: fixed; top: 10px; right: 10px; width: 230px; max-height: calc(100vh - 20px); overflow: auto; padding: 10px 12px;
+           background: rgba(30, 30, 34, 0.82); color: #eee; border-radius: 10px; backdrop-filter: blur(12px); }
+  #panel h1 { font-size: 12px; margin: 0 0 8px; font-weight: 600; }
+  #panel section { margin: 0 -12px; padding: 8px 12px 4px; border-top: 1px solid rgba(255, 255, 255, 0.14); }
+  #panel section.debug { background: rgba(0, 0, 0, 0.28); }
+  #panel h2 { font-size: 10px; margin: 0; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #fff; }
+  #panel .hint { margin: 3px 0 6px; font-size: 11px; line-height: 1.35; color: #a9a9b2; }
+  #panel .tag { margin-left: 2px; padding: 0 4px; border-radius: 4px; font-size: 9px; color: #a9a9b2; border: 1px solid rgba(255, 255, 255, 0.22); }
+  #panel label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; }
+  #panel input, #panel select { max-width: 120px; }
+  #panel .note { color: #f9a; margin-top: 8px; white-space: pre-wrap; }
+  #panel .stats { color: #9cf; margin-top: 8px; font-variant-numeric: tabular-nums; white-space: pre-wrap; }
+  #guides { position: fixed; inset: 0; pointer-events: none; }
+  #guides div { position: absolute; box-sizing: border-box; border: 1px dashed rgba(255, 80, 120, 0.9); background: rgba(255, 80, 120, 0.12);
+                color: white; font-size: 11px; padding: 2px 6px; text-shadow: 0 1px 2px black; overflow: hidden; white-space: nowrap; }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="guides" hidden></div>
+<div id="panel" hidden><h1>Backdrop preview</h1><div id="controls"></div><div class="stats" id="stats"></div><div class="note" id="note"></div></div>
+<script type="module">
+const query = new URLSearchParams(location.search);
+// An empty ?hour= would read as midnight in the scene while the panel shows "now": it means no hour.
+if (query.get("hour") === "") { query.delete("hour"); history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`); }
+const note = (text) => { document.getElementById("note").textContent += text + "\n"; document.getElementById("panel").hidden = false; };
+addEventListener("error", (e) => note(`Error: ${e.message}`));
+addEventListener("unhandledrejection", (e) => note(`Error: ${e.reason?.message ?? e.reason}`));
+if (!navigator.gpu) note("This browser has no WebGPU: use Chrome, Edge or Safari 26.");
+
+const base = new URL("package/", location.href);
+const manifest = await (await fetch(new URL("manifest.json", base))).json();
+
+// Backdrop decodes package images synchronously (backdrop.decodeImage); a browser can't, so every
+// image the manifest lists is decoded before the scene loads.
+const images = new Map();
+for (const asset of manifest.assets ?? []) {
+  if (!/\.(png|jpe?g|webp)$/i.test(asset)) continue;
+  const url = new URL(asset, base);
+  // As Backdrop decodes: no colour conversion, and no EXIF rotation (rotate photos before adding them).
+  const bitmap = await createImageBitmap(await (await fetch(url)).blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none", imageOrientation: "none" });
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0);
+  const { data } = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+  images.set(url.href, { width: bitmap.width, height: bitmap.height, data: new Uint8Array(data.buffer) });
+}
+// A stand-in for Backdrop's own API, as far as a browser can: what the kit reads from the page (pointer,
+// settings, appearance, presentation) it reads from the page and the address, so those aren't here.
+// The manifest's runtimeABI decides what exists, as in Backdrop: ABI 1 has no clicks, seed, memory or
+// resting.
+const abi = manifest.runtimeABI === 2 ? 2 : 1;
+const events = new EventTarget();
+const memory = new Map();
+const state = { restUntil: 0 };
+let wake = () => {};
+// What the panel changes while the scene runs: the kit reads these through `backdrop` and hears the
+// events, as it does in Backdrop.
+const live = { appearance: query.get("appearance"), presentation: query.get("presentation") ?? "desktop", settings: {} };
+const declared = Object.fromEntries((manifest.settings ?? []).map((s) => [s.name, s]));
+// Backdrop's standard settings (the kit's settings.js): shown with the scene's, marked as standard.
+const STANDARD = new Set(["appearance", "timeOfDay"]);
+for (const name of Object.keys(declared)) if (query.has(`set.${name}`)) live.settings[name] = query.get(`set.${name}`);
+// A preset, as Backdrop applies one: every setting some preset names goes back to its default, then
+// the preset's values are set.
+function presetValues(name) {
+  const presets = manifest.settingPresets ?? [], preset = presets.find((p) => p.name === name);
+  if (!preset) return null;
+  const values = {};
+  for (const p of presets) for (const key of Object.keys(p.values ?? {})) values[key] = null;
+  return Object.assign(values, preset.values);
+}
+if (query.has("preset")) {
+  const values = presetValues(query.get("preset"));
+  if (!values) note(`preset "${query.get("preset")}" isn't in manifest.json's settingPresets`);
+  for (const [key, value] of Object.entries(values ?? {})) if (!query.has(`set.${key}`) && declared[key]) live.settings[key] = String(value ?? declared[key].default);
+}
+globalThis.backdrop = {
+  abi,
+  get appearance() { return live.appearance === "light" || live.appearance === "dark" ? live.appearance : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; },
+  get presentation() { return live.presentation; },
+  get settings() { return live.settings; },
+  display: { get width() { return innerWidth; }, get height() { return innerHeight; }, get scale() { return devicePixelRatio; }, renderScale: 1 },
+  ready() {},
+  decodeImage(url) {
+    const image = images.get(new URL(String(url), base).href);
+    if (!image) throw new TypeError(`${url}: list it in manifest.json's assets (only listed images can be decoded)`);
+    return image;
+  },
+  addEventListener: (type, fn) => events.addEventListener(type, fn),
+  removeEventListener: (type, fn) => events.removeEventListener(type, fn),
+};
+addEventListener("resize", () => events.dispatchEvent(new Event("resize")));
+if (abi >= 2) Object.assign(globalThis.backdrop, {
+  seed: Number(query.get("seed") ?? Math.floor(Math.random() * 4294967296)),
+  time: { get world() { return (Date.now() / 1000) % 31449600; }, now: () => new Date(), moon: null },
+  memory: {
+    get: (k) => memory.get(k), set: (k, v) => void memory.set(k, v), delete: (k) => void memory.delete(k), clear: () => memory.clear(),
+    get values() { return Object.freeze(Object.fromEntries(memory)); },
+  },
+  // Resting, as Backdrop does it: no frames until the time passes or something the scene listens
+  // for happens (here: the mouse, a click, a key, a resize). A scene that rests wrongly freezes here too.
+  rest(seconds) { state.restUntil = seconds === undefined ? Infinity : performance.now() + seconds * 1000; },
+});
+if (abi >= 2) Object.defineProperty(globalThis.backdrop, "resting", { get: () => performance.now() < state.restUntil, enumerable: true });
+if (abi >= 2) {
+  const raf = globalThis.requestAnimationFrame.bind(globalThis), waiting = [];
+  wake = () => { state.restUntil = 0; for (const fn of waiting.splice(0)) raf(fn); };
+  globalThis.requestAnimationFrame = (fn) => {
+    if (performance.now() >= state.restUntil) return raf(fn);
+    waiting.push(fn);
+    if (Number.isFinite(state.restUntil)) setTimeout(wake, state.restUntil - performance.now());
+    return 0;
+  };
+  for (const type of ["pointermove", "pointerdown", "keydown", "resize"]) addEventListener(type, wake, true);
+}
+// A MacBook's motion sensor (backdrop.tilt, SPEC.md §4), which a browser doesn't have. Without ?tilt= or
+// ?shake= it reads as a Mac without the sensor: upright, nothing shakes, `available` false.
+//   ?tilt=demo  tips slowly side to side, 25° each way    ?tilt=<degrees>  held tipped that far (+: right edge lower)
+//   ?shake=<s>[,<s>…]  a shake at those seconds (the panel's Shake button shakes now)    ?lid=<degrees>  the lid's angle
+let shakeNow = () => note("runtimeABI 1 has no tilt or shakes");
+if (abi >= 2) {
+  const lidQuery = Number(query.get("lid")), lid = query.has("lid") && Number.isFinite(lidQuery) ? lidQuery : null;
+  const mode = query.get("tilt");
+  const shakesAt = (query.get("shake") ?? "").split(",").filter((s) => s.trim() !== "").map(Number).filter((s) => Number.isFinite(s) && s >= 0).sort((a, b) => a - b);
+  const sensor = mode !== null || shakesAt.length > 0, start = performance.now();
+  const deg = Math.PI / 180;
+  let listening = false, count = 0, strength = 0, shookAt = -Infinity, delivered = 0, pose = null;
+  const rollNow = () => mode === "demo" ? 25 * Math.sin((performance.now() - start) / 1000 * 2 * Math.PI / 12) : Number(mode) || 0;
+  // What the scene reads: rest values (a Mac without the sensor) until it listens, and while the
+  // scene's own `tilt` setting is off, as in Backdrop.
+  const tiltOn = () => !declared.tilt || (live.settings.tilt ?? String(declared.tilt.default)) === "true";
+  const sensing = () => listening && sensor && tiltOn();
+  const REST = Object.freeze({ x: 0, y: 1, z: 0 });
+  const gravity = (roll) => {
+    // Screen leaning back as far as the lid is open past upright (110° open: 20°).
+    const back = ((lid ?? 110) - 90) * deg, r = roll * deg;
+    return { x: Math.sin(r), y: Math.cos(r) * Math.cos(back), z: Math.cos(r) * Math.sin(back) };
+  };
+  shakeNow = () => {
+    if (!listening || !sensor) return note("Shake: the scene isn't listening (backdrop.tilt.listen()), or add ?shake= or ?tilt= to the address");
+    if (!tiltOn()) return note("Shake: the scene's Tilt setting is off");
+    count++, strength = 1, shookAt = performance.now();
+    wake();
+    events.dispatchEvent(Object.assign(new Event("shake"), { strength, count }));
+  };
+  setInterval(() => {
+    if (!listening) return;
+    const seconds = (performance.now() - start) / 1000;
+    while (shakesAt.length && shakesAt[0] <= seconds) shakesAt.shift(), shakeNow();
+    // As in Backdrop, only a real change of pose arrives: a turn of more than 2°.
+    if (Math.abs(rollNow() - delivered) > 2) delivered = rollNow(), pose = null, wake(), events.dispatchEvent(new Event("tiltchange"));
+  }, 50);
+  globalThis.backdrop.tilt = {
+    // The first sample after listening comes as a change (the sensor becomes available), as in Backdrop.
+    listen() { if (listening) return; listening = true, pose = null; if (sensor) setTimeout(() => { wake(); events.dispatchEvent(new Event("tiltchange")); }); },
+    unlisten() { listening = false, pose = null; },
+    get available() { return sensing(); },
+    get lidAvailable() { return sensing() && lid !== null; },
+    get gravity() { return sensing() ? (pose ??= Object.freeze(gravity(delivered))) : REST; },
+    get pitch() { const g = this.gravity; return Math.atan2(g.z, g.y) / deg; },
+    get roll() { const g = this.gravity; return Math.atan2(g.x, Math.sqrt(g.y * g.y + g.z * g.z)) / deg; },
+    get shake() { const v = strength * Math.exp(-(performance.now() - shookAt) / 300); return v < 1 / 512 ? 0 : v; },
+    get shakes() { return count; },
+    get lid() { return sensing() && lid !== null ? lid : 110; },
+  };
+} else {
+  // ABI 1 scenes get no clicks or presses in Backdrop.
+  for (const type of ["click", "pointerdown", "pointerup"]) addEventListener(type, (e) => { if (e.target.id === "scene") e.stopImmediatePropagation(); }, true);
+  note("runtimeABI 1: no clicks, seed, memory or resting (set it to 2 for those)");
+}
+
+// The panel, in two groups that never mix. "Scene settings": the manifest's settings and presets,
+// which is what Backdrop's editor shows for this scene, and nothing else. "Preview only": a fixed set
+// of stand-ins for the Mac, the same for every scene, that no user of the scene ever sees.
+// Appearance, presentation, settings and presets change live, with the event Backdrop sends, so the
+// scene's own easing shows; the address is kept in step, so a reload or a copied link opens the same
+// state. The pointer, the clock, Reduce Motion, Low Power Mode, the guides, GPU timing, sound and tilt
+// are read at load: those reload.
+const controls = document.getElementById("controls");
+function group(id, title, hint, extra = "") {
+  const section = document.createElement("section"), h = document.createElement("h2"), p = document.createElement("p");
+  section.id = id, section.className = extra, h.textContent = title, p.className = "hint", p.textContent = hint;
+  section.append(h, p);
+  controls.append(section);
+  return section;
+}
+const all = (manifest.settings ?? []).length, own = (manifest.settings ?? []).filter((s) => !STANDARD.has(s.name)).length;
+const marked = own < all ? `${own ? ", and" : ""} Backdrop's standard ${all - own === 1 ? "one" : "ones"} (marked)` : "";
+const sceneGroup = group("scene-settings", "Scene settings",
+  !all ? "None: package/manifest.json declares no settings."
+    : `What Backdrop's editor shows for this scene, from package/manifest.json: ${own ? `${own} of its own` : "none of its own, only"}${marked}.`);
+const debugGroup = group("preview-only", "Preview only", "Stand-ins for the Mac, the same for every scene. Not part of the scene, and never shown in Backdrop.", "debug");
+const reload = (key, value) => { value === null ? query.delete(key) : query.set(key, value); location.search = query.toString(); };
+const shown = {}; // setting name -> (value) => show it in its control
+function apply(key, value, quiet = false) {
+  value = value === null || value === undefined ? null : String(value);
+  if (key === "appearance") live.appearance = value === "system" ? null : value, lookSelect.value = live.appearance ?? "system";
+  else if (key === "presentation") live.presentation = value ?? "desktop", presentationSelect.value = live.presentation;
+  else if (key.startsWith("set.") && declared[key.slice(4)]) {
+    const name = key.slice(4);
+    // Back to its default: stored as the default, since the kit otherwise reads the address it loaded with.
+    live.settings[name] = value ?? String(declared[name].default);
+    shown[name]?.(live.settings[name]);
+  } else return reload(key, value);
+  const plain = value === null || (key === "appearance" && value === "system") || (key === "presentation" && value === "desktop");
+  plain ? query.delete(key) : query.set(key, value);
+  query.delete("preset");
+  try { history.replaceState(null, "", `${location.pathname}?${query}`); } catch { /* a browser limits how often: the address catches up on the next change */ }
+  wake();
+  if (!quiet) events.dispatchEvent(new Event(key === "appearance" ? "appearancechange" : key === "presentation" ? "presentationchange" : "settingschange"));
+  if (key === "presentation") drawGuides();
+}
+function applyPreset(name) {
+  const values = presetValues(name);
+  if (!values) throw new Error(`preset "${name}" isn't in manifest.json's settingPresets`);
+  // One change, as Backdrop sends it.
+  for (const [key, value] of Object.entries(values)) apply(`set.${key}`, value, true);
+  events.dispatchEvent(new Event("settingschange"));
+}
+globalThis.preview = { set: apply, preset: applyPreset };
+
+// A row: its title (with a "standard" mark for one of Backdrop's standard settings) and its control.
+function row(parent, title, input, standard = false) {
+  const l = document.createElement("label"), name = document.createElement("span");
+  name.textContent = title;
+  if (standard) {
+    const tag = document.createElement("span");
+    name.append(" ");
+    tag.className = "tag", tag.textContent = "standard", tag.title = "One of Backdrop's standard settings: the same in every scene that declares it";
+    name.append(tag);
+  }
+  l.append(name, input);
+  parent.append(l);
+  return input;
+}
+// options: values, or [value, label] pairs.
+function select(parent, title, options, current, changed, standard = false) {
+  const s = document.createElement("select");
+  for (const o of options) { const [value, label] = Array.isArray(o) ? o : [o, o]; s.add(new Option(label, value, false, value === current)); }
+  s.onchange = () => changed(s.value);
+  return row(parent, title, s, standard);
+}
+
+// Scene settings: the manifest's, in its order, and its presets. Nothing of the preview's own.
+if (manifest.settingPresets?.length) {
+  const names = Object.fromEntries(manifest.settingPresets.map((p) => [p.title ?? p.name, p.name]));
+  const s = select(sceneGroup, "Preset", ["", ...Object.keys(names)], "", (title) => { if (title) applyPreset(names[title]); s.value = ""; });
+}
+for (const s of manifest.settings ?? []) {
+  const key = `set.${s.name}`, value = live.settings[s.name] ?? String(s.default), title = s.title ?? s.name, standard = STANDARD.has(s.name);
+  if (s.type === "choice") { const c = select(sceneGroup, title, s.options, value, (v) => apply(key, v), standard); shown[s.name] = (v) => { c.value = v; }; }
+  else if (s.type === "boolean") { const c = document.createElement("input"); c.type = "checkbox"; c.checked = value === "true"; c.onchange = () => apply(key, String(c.checked)); row(sceneGroup, title, c, standard); shown[s.name] = (v) => { c.checked = v === "true"; }; }
+  else if (s.type === "number" || s.type === "integer") { const r = document.createElement("input"); r.type = "range"; r.min = s.minimum; r.max = s.maximum; r.step = s.step ?? (s.type === "integer" ? 1 : (s.maximum - s.minimum) / 100); r.value = value; r.oninput = () => apply(key, r.value); row(sceneGroup, title, r, standard); shown[s.name] = (v) => { r.value = v; }; }
+  else if (s.type === "color") { const c = document.createElement("input"); c.type = "color"; c.value = value.startsWith("#") ? value : "#007aff"; c.oninput = () => apply(key, c.value); row(sceneGroup, title, c, standard); shown[s.name] = (v) => { c.value = v.startsWith("#") ? v : "#007aff"; }; }
+}
+
+// Preview only: the same controls, in the same order, whatever the scene declares.
+const lookSelect = select(debugGroup, "Mac's appearance", ["system", "light", "dark"], query.get("appearance") ?? "system", (v) => apply("appearance", v));
+const presentationSelect = select(debugGroup, "Playing on", [["desktop", "desktop"], ["locked", "Lock Screen"]], live.presentation, (v) => apply("presentation", v));
+select(debugGroup, "Pointer", ["mouse", "demo", "none"], query.get("pointer") ?? "mouse", (v) => reload("pointer", v === "mouse" ? null : v));
+// The Mac's clock: the hours a scene that reads the time should be looked at. Any other ?hour= stays listed.
+const HOURS = [["", "now"], ["7.6", "dawn, 7:36"], ["13", "midday, 13:00"], ["18.4", "dusk, 18:24"], ["22", "night, 22:00"]];
+const hour = query.get("hour") ?? "";  // never empty here: an empty ?hour= was dropped at load
+if (!HOURS.some(([value]) => value === hour)) HOURS.push([hour, `${hour} h`]);
+select(debugGroup, "Mac's clock", HOURS, hour, (v) => reload("hour", v || null));
+function toggle(title, key) { const c = document.createElement("input"); c.type = "checkbox"; c.checked = query.get(key) === "1"; c.onchange = () => reload(key, c.checked ? "1" : null); row(debugGroup, title, c); }
+toggle("Reduce Motion", "reducedMotion");
+toggle("Low Power Mode", "lowPower");
+toggle("Guides", "guides");
+toggle("Measure GPU", "gpu");
+// Sound and the motion sensor, which a browser doesn't have: a synthetic beat (?audio=demo) and a
+// stand-in MacBook (?tilt=, ?shake=). These reload.
+if (abi >= 2) {
+  const c = document.createElement("input"); c.type = "checkbox"; c.checked = query.get("audio") === "demo"; c.onchange = () => reload("audio", c.checked ? "demo" : null); row(debugGroup, "Sound (a beat)", c);
+  const TIPS = ["none", "demo", "-20", "20"], tip = query.get("tilt") ?? "none";
+  if (!TIPS.includes(tip)) TIPS.push(tip); // a ?tilt= of another angle shows as itself
+  select(debugGroup, "Tip the Mac (°)", TIPS, tip, (v) => reload("tilt", v === "none" ? null : v));
+  const b = document.createElement("button"); b.textContent = "Shake"; b.onclick = () => shakeNow(); row(debugGroup, "Shake the Mac", b);
+}
+globalThis.preview.shake = () => shakeNow();
+
+// What macOS draws over a wallpaper, as fractions of the display (close, not exact).
+const CLOCK = { left: (w, h) => w / 2 - h * 0.3, top: 0.09, width: 0.6, height: 0.17 }; // of the height
+const LOGIN = { left: (w, h) => w / 2 - h * 0.16, top: 0.78, width: 0.32, height: 0.15 };
+function drawGuides() {
+  const guides = document.getElementById("guides");
+  guides.replaceChildren();
+  guides.hidden = query.get("guides") !== "1";
+  if (guides.hidden) return;
+  const zone = (label, left, top, width, height) => {
+    const d = document.createElement("div");
+    d.textContent = label;
+    d.style.cssText = `left:${left};top:${top};width:${width};height:${height}`;
+    guides.append(d);
+  };
+  if (live.presentation === "locked") {
+    zone("Date", "35vw", "5vh", "30vw", "3.5vh");
+    zone("Clock (white)", "calc(50vw - 30vh)", `${CLOCK.top * 100}vh`, `${CLOCK.width * 100}vh`, `${CLOCK.height * 100}vh`);
+    zone("Login picture, name, password (white)", "calc(50vw - 16vh)", `${LOGIN.top * 100}vh`, `${LOGIN.width * 100}vh`, `${LOGIN.height * 100}vh`);
+  } else {
+    zone("Menu bar", "0", "0", "100vw", "3.5vh");
+    zone("Dock (may also sit left or right, or hide)", "27vw", "92.5vh", "46vw", "7.5vh");
+    zone("Icons and widgets", "calc(100vw - 14vh)", "5vh", "14vh", "70vh");
+  }
+}
+drawGuides();
+
+// On the Lock Screen: how light the scene is behind the clock and behind the login, as CIE L*
+// (0 black, 100 white). Both are white, so a band's mean should be 65 or lower (50 to 60 suits a
+// light scene; darker is fine). Read from the frame just drawn.
+const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+let clockGround = "";
+function lightness(band) {
+  const c = document.getElementById("scene"), sx = c.width / innerWidth, sy = c.height / innerHeight;
+  const x = band.left(innerWidth, innerHeight) * sx, y = band.top * innerHeight * sy, w = band.width * innerHeight * sx, h = band.height * innerHeight * sy;
+  probe.canvas.width = 48, probe.canvas.height = 16;
+  probe.drawImage(c, x, y, w, h, 0, 0, 48, 16);
+  const { data } = probe.getImageData(0, 0, 48, 16);
+  const linear = (v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  let sum = 0, max = 0, drawn = false;
+  for (let i = 0; i < data.length; i += 4) {
+    const Y = 0.2126 * linear(data[i]) + 0.7152 * linear(data[i + 1]) + 0.0722 * linear(data[i + 2]);
+    const L = Y > 0.008856 ? 116 * Math.cbrt(Y) - 16 : 903.3 * Y;
+    sum += L, max = Math.max(max, L), drawn ||= data[i + 3] > 0;
+  }
+  return drawn ? { mean: sum / (data.length / 4), max } : null;
+}
+function measureClockGround() {
+  try {
+    const say = (name, l) => l ? `\n${name}: L* ${l.mean.toFixed(0)} on average${l.mean > 65 ? " (too light: 65 or lower)" : ""}, ${l.max.toFixed(0)} at its lightest` : "";
+    clockGround = say("Behind the clock", lightness(CLOCK)) + say("Behind the login", lightness(LOGIN));
+  } catch { clockGround = ""; }
+}
+
+// Cost: frames drawn a second, JavaScript a frame and, with ?gpu=1, GPU time a frame, at this
+// window's pixels. Backdrop's budget is for about 8 million pixels (a 4K display).
+const stats = document.getElementById("stats");
+let lastStats = 0;
+globalThis.__sceneStats = (s) => {
+  lastStats = performance.now();
+  const c = document.getElementById("scene"), mp = (c.width * c.height / 1e6).toFixed(1);
+  const gpu = query.get("gpu") !== "1" ? "" : s.gpu !== undefined ? `\nGPU ${s.gpu.toFixed(2)} ms a frame` : performance.now() < 6000 ? "\nGPU: measuring…" : "\nGPU: not reported by this browser (use Chrome)";
+  // Right after the scene's next frame is drawn, while the canvas still holds it.
+  if (live.presentation === "locked") requestAnimationFrame(measureClockGround); else clockGround = "";
+  stats.textContent = `${s.fps.toFixed(0)} frames/s · JS ${s.js.toFixed(2)} ms a frame${gpu}\n${c.width} × ${c.height} px (${mp} million)${clockGround}`;
+};
+setInterval(() => { if (lastStats && performance.now() - lastStats > 2500) stats.textContent = "0 frames/s: the scene is resting, or this tab is hidden (a hidden tab draws nothing)"; }, 1000);
+
+if (query.get("ui") !== "0") document.getElementById("panel").hidden = false;
+
+// A tab that is hidden when it loads reports a window of no size: start the scene once it has one.
+if (!(innerWidth > 0 && innerHeight > 0)) {
+  stats.textContent = "waiting for this tab to be shown: a hidden tab has no size";
+  while (!(innerWidth > 0 && innerHeight > 0)) await new Promise((done) => setTimeout(done, 100));
+  stats.textContent = "";
+}
+await import(new URL("scene.js", base).href);
+</script>
+</body>
+</html>
