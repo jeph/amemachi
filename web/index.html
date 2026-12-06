@@ -117,8 +117,7 @@ function fit() {
     const unit = Math.max(1, Math.round(rows / devicePixelRatio / 9));
     town.style.width = `${unit * 32}px`, town.style.height = `${unit * 9}px`;
     halves.forEach(({ frame }, i) => { if (frame) frame.style.cssText = `left:${i * unit * 16}px;width:${unit * 16}px;height:${unit * 9}px`; });
-    // a frame that changes size is blank until it is drawn again: so each draws at once, in the same turn of the display
-    for (const half of halves) half.since = performance.now(), half.hurry = true;
+    for (const half of halves) half.since = performance.now();
   }
   place();
 }
@@ -196,6 +195,9 @@ function pace(half) {
   const w = half.frame.contentWindow;
   if (w.paced || !w.location.pathname.endsWith("preview.html")) return;
   w.paced = true;
+  // A frame that changes size is blank from when its page hears of it, which is a turn of the display after it was
+  // laid out anew, until it is drawn again: so it draws in that same turn, whatever the pace.
+  w.addEventListener("resize", () => { half.hurry = true; });
   const ask = w.requestAnimationFrame.bind(w);
   let waiting = [], asked = false, drawn = -Infinity;
   const turn = (now) => {
