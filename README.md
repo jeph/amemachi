@@ -1,88 +1,67 @@
 # Amemachi
 
-*Amemachi (雨町) is Japanese for "rain town".*
+Amemachi (雨町, "rain town") is an isometric canal town at night in the rain, built in Blender and animated with Three.js. Two neon-lit canals meet in the middle of the scene, bordered by wooden shops, food stalls, neon high-rises, bridges, a pagoda courtyard on the left, and a festival square with a drum tower, holographic koi, and cargo docks on the right. Rain falls over the town while lantern boats, cabs, and people under umbrellas move through the streets and canals.
 
-A live wallpaper for two monitors: one continuous isometric canal town on a rainy night, split down the middle so the left monitor shows one half and the right monitor the other. It is modelled and lit in Blender and plays in [Backdrop](https://cindori.com/backdrop) on macOS as a three.js scene.
+[![Amemachi full panorama](docs/panorama.jpg)](docs/panorama.jpg)
 
-[![The whole town, both halves side by side](docs/panorama.jpg)](docs/panorama.jpg)
+## Backdrop use
+
+Amemachi is split down the middle into two 16:9 halves for a dual-monitor setup in [Backdrop](https://cindori.com/backdrop) on macOS.
 
 | Left monitor | Right monitor |
 |---|---|
-| [![The left half](docs/left.jpg)](docs/left.jpg) | [![The right half](docs/right.jpg)](docs/right.jpg) |
+| [![Left half](docs/left.jpg)](docs/left.jpg) | [![Right half](docs/right.jpg)](docs/right.jpg) |
 
-A live version, to drag about and zoom into, is on its way to [jeph.io/amemachi](https://jeph.io/amemachi/).
+In Backdrop, go to **File › Import Scene…**, select `scene/package`, and enable it from the Library. With two displays, the left monitor automatically gets the left half; a single display defaults to the left half.
 
-## What moves
+Settings:
 
-- Rain, in two layers, each drop ending in a splash; footsteps and wheels leave rings in the puddles.
-- The canals ripple and mirror the town, the boats and the big screens.
-- Neon signs breathe and now and then buzz; windows go dark and light up again.
-- Paper lanterns sway on their strings, and lantern boats drift along the canals.
-- People walk the quays and bridges under umbrellas, stand at the stalls, and dance at the drum tower.
-- Cabs on the avenue, steam off the roofs and stalls, big screens scrolling, and two koi of light swimming over the festival.
+- **Appearance:** Automatic, Light, Dark
+- **Half of the Town:** Automatic, Left, Right
+- **Traffic:** Quiet to Busy
 
-## Using it
+The scene dims on the Lock Screen for clock legibility, slows down under Reduce Motion, and turns off the second rain layer, puddle effects, and canal reflections in Low Power Mode.
 
-**In Backdrop:** choose File › Import Scene…, pick the `scene/package` folder, then choose the scene in the Library. With two displays the left one gets the left half automatically; a display on its own shows the left half.
+## Static wallpapers
 
-The scene has three settings:
+`wallpapers/left.png` and `wallpapers/right.png` are 3840 × 2160 PNGs rendered from the same Blender scene.
 
-| Setting | Choices |
-|---|---|
-| Appearance | Automatic, Light, Dark |
-| Half of the Town | Automatic, Left, Right |
-| Traffic | Quiet to Busy |
+## Browser
 
-It dims behind the Lock Screen's clock, holds nearly still under Reduce Motion, and in Low Power Mode drops one layer of rain and the live effects on the wet ground and water.
-
-**As plain wallpapers:** `wallpapers/left.png` and `wallpapers/right.png` are 3840 × 2160 stills of the same town.
-
-**In a browser:** `web/` is a page that plays the whole town, both halves edge to edge. Drag to look around; scroll or pinch to zoom. It needs a browser with WebGPU (Chrome, Edge or Safari 26); without it the page shows a still of the town instead. To run it from this folder:
+`web/` packages both halves into an interactive pan-and-zoom page (drag to pan, scroll or pinch to zoom). Requires WebGPU (Chrome, Edge, or Safari 26); browsers without WebGPU fall back to a static image.
 
 ```sh
-node tools/site.mjs                        # lays the page out in site/
-npx --yes http-server -c-1 -p 8765 site    # then open http://localhost:8765/
+node tools/site.mjs
+npx --yes http-server -c-1 -p 8765 site
 ```
 
-## How it is made
+Then open `http://localhost:8765/`.
 
-The town is too heavy to draw live, so most of it is a picture rendered once in Blender, and the scene draws only what moves on top of it.
+## How it works
 
-1. `blender/city.py` builds the whole town inside `amemachi.blend` and writes out where everything is (the canals, roads, walks, lanterns, people).
-2. `blender/final.py` renders it four times: once for the still wallpapers, and three more that tell the live scene which light comes from signs, from screens and from windows.
-3. `tools/post.py` turns those renders into the pictures the scene loads (`scene/package/assets`), the town's layout (`scene/src/world.json`) and the two still wallpapers.
-4. `scene/src/main.js` is the live scene: it lays the picture down and adds the rain, water, lights, boats, people and traffic.
+Rendering the full town in real time is too expensive for a wallpaper, so the static geometry and lighting are pre-rendered in Blender and the Three.js scene composites the animated elements on top:
 
-## Rebuilding
+1. `blender/city.py` generates the town geometry in `amemachi.blend` and exports layout data (canals, roads, walkways, lanterns, crowds, screens) to `build/scene.json`.
+2. `blender/final.py` renders four EXR passes: one for the static wallpapers (`S.exr`) and three for the live scene (`A.exr`, `B.exr`, `C.exr`) that separate sign lighting, screen glare, windows, depth, and wet masks.
+3. `tools/post.py` converts those renders into the scene's textures (`scene/package/assets/`), `scene/src/world.json`, and `wallpapers/`.
+4. `scene/src/main.js` draws the pre-rendered layers and overlays the rain, water ripples and reflections, animated signs, windows, screens, swaying lanterns, boats, people, steam, and traffic.
 
-You need a Mac (the signs are set in macOS's own Japanese fonts), Blender 5.3, [uv](https://docs.astral.sh/uv/), Node 22 and Backdrop's scene kit. The kit is Backdrop's own and is not in this repository: put it in a folder called `backdrop-scene` beside these and run `npm ci` in it.
+## Building
+
+Requires macOS (the neon signs use system Japanese fonts), Blender 5.3, [uv](https://docs.astral.sh/uv/), Node 22, and Backdrop's scene kit placed in `./backdrop-scene` with `npm ci` installed (the kit is excluded from this repo).
 
 ```sh
-# 1. The town and its renders, into build/ (roughly a quarter of an hour on an M5 Max)
+# 1. Generate geometry and render passes into build/ (~15 min on an M5 Max)
 blender -b amemachi.blend --python blender/city.py --python blender/final.py
 
-# 2. The renders into the scene's pictures, its layout and the still wallpapers
+# 2. Generate scene textures, world.json, and static wallpapers
 uv run tools/post.py
 
-# 3. The scene itself, into scene/package
+# 3. Bundle the Backdrop scene into scene/package/
 node backdrop-scene/build.mjs scene
 
-# 4. The web page, into site/
+# 4. Build the standalone web viewer into site/
 node tools/site.mjs
 ```
 
-After a change to `scene/src/main.js` alone, only steps 3 and 4 are needed. The renders in `build/` are over half a gigabyte and are not kept here; steps 1 and 2 make them again. Nor is `site/`, which step 4 makes from `web/` and `scene/`: each half of the town gets a copy of the scene that loads only its own pictures, with the code minified.
-
-## What is where
-
-| Path | What it is |
-|---|---|
-| `amemachi.blend` | The Blender file the town is built in |
-| `blender/` | The scripts that build the town and render it |
-| `tools/` | The scripts that turn the renders into the scene's pictures, and the scene into a web page |
-| `scene/src/` | The live scene's source and the town's layout |
-| `scene/package/` | The built scene, as Backdrop takes it |
-| `scene/preview.html` | The kit's preview of one half, with every setting |
-| `web/` | The web page: the whole town, to drag about and zoom into |
-| `wallpapers/` | The two still wallpapers |
-| `docs/` | The pictures on this page |
+If you only edit `scene/src/main.js`, skip to step 3. `build/` (~640 MB of EXR renders) and `site/` (a minified per-half copy of the scene for the web viewer) are gitignored and regenerated by the commands above.
