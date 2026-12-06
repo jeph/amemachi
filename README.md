@@ -10,7 +10,7 @@ A live wallpaper for two monitors: one continuous isometric canal town on a rain
 |---|---|
 | [![The left half](docs/left.jpg)](docs/left.jpg) | [![The right half](docs/right.jpg)](docs/right.jpg) |
 
-**See it live at [jeph.io/amemachi](https://jeph.io/amemachi/):** drag to look around, scroll or pinch to zoom.
+A live version, to drag about and zoom into, is on its way to [jeph.io/amemachi](https://jeph.io/amemachi/).
 
 ## What moves
 
@@ -37,7 +37,7 @@ It dims behind the Lock Screen's clock, holds nearly still under Reduce Motion, 
 
 **As plain wallpapers:** `wallpapers/left.png` and `wallpapers/right.png` are 3840 × 2160 stills of the same town.
 
-**In a browser:** [jeph.io/amemachi](https://jeph.io/amemachi/) plays the whole town, both halves edge to edge. Drag to look around; scroll or pinch to zoom. It needs a browser with WebGPU (Chrome, Edge or Safari 26); without it the page shows a still of the town instead. To run the same page from this folder:
+**In a browser:** `web/` is a page that plays the whole town, both halves edge to edge. Drag to look around; scroll or pinch to zoom. It needs a browser with WebGPU (Chrome, Edge or Safari 26); without it the page shows a still of the town instead. To run it from this folder:
 
 ```sh
 node tools/site.mjs                        # lays the page out in site/
