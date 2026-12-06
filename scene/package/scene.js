@@ -7,7 +7,7 @@ var __export = (target, all3) => {
 // <define:__MANIFEST_SETTINGS__>
 var define_MANIFEST_SETTINGS_default = { appearance: { type: "choice", title: "Appearance", options: ["Automatic", "Light", "Dark"], default: "Automatic" }, traffic: { type: "number", title: "Traffic", minimum: 0, maximum: 1, default: 0.6, ends: ["Quiet", "Busy"] }, screen: { type: "choice", title: "View", options: ["Automatic", "Custom", "Left", "Right"], default: "Automatic", group: "Framing", help: "Automatic shares the town between two or more displays, and frames it on one display alone with the controls below. Custom always frames it with them. Left and Right show that half." }, zoom: { type: "number", title: "Zoom", minimum: 1, maximum: 2, step: 0.05, default: 1, ends: ["Fit", "Close"], group: "Framing", visibleWhen: { any: [{ setting: "screen", equals: "Automatic" }, { setting: "screen", equals: "Custom" }] } }, panX: { type: "number", title: "Horizontal Position", minimum: 0, maximum: 1, step: 0.01, default: 0.5, ends: ["Left", "Right"], group: "Framing", visibleWhen: { any: [{ setting: "screen", equals: "Automatic" }, { setting: "screen", equals: "Custom" }] } }, panY: { type: "number", title: "Vertical Position", minimum: 0, maximum: 1, step: 0.01, default: 0.5, ends: ["Bottom", "Top"], group: "Framing", help: "Zoom in to have room to move up and down.", visibleWhen: { all: [{ any: [{ setting: "screen", equals: "Automatic" }, { setting: "screen", equals: "Custom" }] }, { setting: "zoom", atLeast: 1.01 }] } } };
 
-// ../../amemachi/backdrop-scene/node_modules/three/build/three.webgpu.js
+// ../backdrop-scene/node_modules/three/build/three.webgpu.js
 var three_webgpu_exports = {};
 __export(three_webgpu_exports, {
   ACESFilmicToneMapping: () => ACESFilmicToneMapping,
@@ -647,7 +647,7 @@ __export(three_webgpu_exports, {
   warnOnce: () => warnOnce
 });
 
-// ../../amemachi/backdrop-scene/node_modules/three/build/three.core.js
+// ../backdrop-scene/node_modules/three/build/three.core.js
 var REVISION = "186";
 var MOUSE = { LEFT: 0, MIDDLE: 1, RIGHT: 2, ROTATE: 0, DOLLY: 1, PAN: 2 };
 var TOUCH = { ROTATE: 0, PAN: 1, DOLLY_PAN: 2, DOLLY_ROTATE: 3 };
@@ -32598,7 +32598,7 @@ if (typeof window !== "undefined") {
   }
 }
 
-// ../../amemachi/backdrop-scene/node_modules/three/build/three.webgpu.js
+// ../backdrop-scene/node_modules/three/build/three.webgpu.js
 var refreshUniforms = [
   "alphaMap",
   "alphaTest",
@@ -81029,7 +81029,7 @@ var ClippingGroup = class extends Group {
   }
 };
 
-// ../../amemachi/backdrop-scene/node_modules/three/build/three.tsl.js
+// ../backdrop-scene/node_modules/three/build/three.tsl.js
 var BRDF_GGX2 = TSL.BRDF_GGX;
 var BRDF_Lambert2 = TSL.BRDF_Lambert;
 var BRDF_Sheen2 = TSL.BRDF_Sheen;
@@ -81713,10 +81713,10 @@ var workgroupId2 = TSL.workgroupId;
 var workingToColorSpace2 = TSL.workingToColorSpace;
 var xor2 = TSL.xor;
 
-// ../../amemachi/backdrop-scene/kit/settings.js
+// ../backdrop-scene/kit/settings.js
 var STANDARD_SETTINGS = { appearance: { type: "choice", title: "Appearance", options: ["Automatic", "Light", "Dark"], default: "Automatic" }, timeOfDay: { type: "boolean", title: "Follow the time of day", default: true } };
 
-// ../../amemachi/backdrop-scene/kit/backdrop.js
+// ../backdrop-scene/kit/backdrop.js
 var query = new URLSearchParams(globalThis.location?.search ?? "");
 var media = (q) => globalThis.matchMedia?.(q).matches ?? false;
 var declared = typeof define_MANIFEST_SETTINGS_default === "object" ? define_MANIFEST_SETTINGS_default : STANDARD_SETTINGS;
@@ -81937,7 +81937,7 @@ function createInputs(canvas) {
   } };
 }
 
-// ../../amemachi/backdrop-scene/kit/run.js
+// ../backdrop-scene/kit/run.js
 var query2 = new URLSearchParams(globalThis.location?.search ?? "");
 var timing = query2.get("gpu") === "1";
 var showCursor = query2.get("showcursor") === "1";
@@ -82160,7 +82160,7 @@ function encodeInMaterials(renderer, finish) {
   };
 }
 
-// ../../amemachi/backdrop-scene/kit/texture.js
+// ../backdrop-scene/kit/texture.js
 function uploadOnce(texture3) {
   const previous = texture3.onUpdate;
   texture3.onUpdate = (t) => {
