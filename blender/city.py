@@ -28,6 +28,9 @@ PLAZA = (130.0, -81.0, 156.0, -53.0)      # the exchange's forecourt
 # Taken down by hand: the two lamps the dice hung either end of the row of four shops at x 31 to 43, y -30, which sat
 # unevenly about its pair of awnings from where the eye is. Where each would hang, x and y.
 NO_LAMP = ((33.4, -31.0), (42.4, -31.0))
+# And the small sign the dice stuck out between two balconies on a tenement over the Lantern Canal, close enough
+# to the one before it to look run through its floor. Where its face was, x, y and z.
+NO_BLADE = ((-143.4, 92.0, 21.65),)
 WATER = [(-320.0, YL - HC, XG + HC, YL + HC), (XG - HC, -320.0, XG + HC, YL + HC)]
 # what must stay in sight: nothing on the camera side of these may stand in the way
 OPEN = [(-320.0, YL - HC - QW, XG + HC + QW, YL + HC + QW), (XG - HC - QW, -320.0, XG + HC + QW, YL + HC + QW),
@@ -780,9 +783,10 @@ def build():
                         zc = zf + FH / 2 + 0.2
                         if f == nf - 1:
                             zc = min(zc, z + ch - head - bh / 2)
-                        if not room(*reach(ub, ub + 0.25, zc - bh / 2, zc + bh / 2, 0.25 + bwid)):
+                        at = pt(ub, zc, 0.25 + bwid / 2)
+                        if any(max(abs(a - b) for a, b in zip(at, p)) < 0.5 for p in NO_BLADE) or not room(*reach(ub, ub + 0.25, zc - bh / 2, zc + bh / 2, 0.25 + bwid)):
                             P_, G_ = VOID, NOSG
-                        wsign(pt(ub, zc, 0.25 + bwid / 2), NY if fx else NX, bwid, bh, pal, words, vert=True, th=0.25, sg=G_)
+                        wsign(at, NY if fx else NX, bwid, bh, pal, words, vert=True, th=0.25, sg=G_)
                         for q in (-0.36, 0.36):
                             fbox(P_, ub + 0.125, zc + q * bh, 0.15, 0.08, 0.3, 0.08, col=DARK, emit=OFF)
                     elif k < t4:        # canopy
